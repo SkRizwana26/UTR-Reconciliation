@@ -22,7 +22,7 @@ from app.schemas.reconciliation import (
     ReconciliationSummary,
     ReconciliationTransactionsPage,
 )
-from app.services.mismatched_utr_store import save_mismatched_utrs
+from app.services.mismatched_utr_store import MismatchedUtrRecord, save_mismatched_utrs
 from app.services.reconciliation_service import (
     execute_reconciliation_from_files,
     serialize_duplicate_group,
@@ -165,21 +165,34 @@ async def run_reconciliation(
     sess.status = ReconciliationStatus.COMPLETED.value
     sess.updated_at = datetime.now(timezone.utc)
 
-    # Persist ONLY AMOUNT_MISMATCH and MISSING_* normalized UTR numbers to Neon PostgreSQL.
-    # MATCHED UTRs are never saved; no amounts or file data are stored.
+    # Persist AMOUNT_MISMATCH and MISSING_* UTR records (utr_number, transaction_date, amount_difference).
+    # MATCHED UTRs are never saved.
+    from app.utils.normalization import format_decimal
+
     persistable_statuses = {
         MatchCategory.AMOUNT_MISMATCH.value,
         MatchCategory.MISSING_IN_EXCEL.value,
         MatchCategory.MISSING_IN_PDF.value,
     }
-    mismatch_utrs = [
-        g.utr_number
-        for g in engine_result.transactions
-        if g.status in persistable_statuses
-    ]
-    if mismatch_utrs:
+    mismatch_records: list[MismatchedUtrRecord] = []
+    for g in engine_result.transactions:
+        if g.status not in persistable_statuses:
+            continue
+        tx_date = next(
+            (r.date for r in (g.excel_transactions + g.pdf_transactions) if r.date),
+            None,
+        )
+        amt_diff = format_decimal(g.difference) if g.difference is not None else None
+        mismatch_records.append(
+            MismatchedUtrRecord(
+                utr_number=g.utr_number,
+                transaction_date=tx_date,
+                amount_difference=amt_diff,
+            )
+        )
+    if mismatch_records:
         try:
-            save_res = save_mismatched_utrs(mismatch_utrs, settings)
+            save_res = save_mismatched_utrs(mismatch_records, settings)
             persistence_status = MismatchedUtrPersistenceStatus(
                 attempted=save_res.attempted,
                 inserted=save_res.inserted,
@@ -189,7 +202,7 @@ async def run_reconciliation(
             )
         except DatabaseUnavailableError as exc:
             persistence_status = MismatchedUtrPersistenceStatus(
-                attempted=len(set(mismatch_utrs)),
+                attempted=len({r.utr_number for r in mismatch_records}),
                 inserted=0,
                 skipped_duplicates=0,
                 saved=False,

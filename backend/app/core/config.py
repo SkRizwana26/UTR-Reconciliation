@@ -46,6 +46,8 @@ class Settings(BaseSettings):
     max_upload_size_mb: int = Field(default=25, ge=1, le=200)
     allowed_excel_extensions: str = Field(default=".xlsx,.xls,.csv")
     allowed_pdf_extensions: str = Field(default=".pdf")
+    allowed_image_extensions: str = Field(default=".png,.jpg,.jpeg,.tif,.tiff")
+    allowed_text_extensions: str = Field(default=".txt")
     temp_upload_dir: str = Field(default="")
     retention_minutes: int = Field(default=30, ge=1, le=1440)
     enable_persistent_storage: bool = Field(default=False)
@@ -89,8 +91,29 @@ class Settings(BaseSettings):
         )
 
     @property
+    def image_extension_set(self) -> frozenset[str]:
+        return frozenset(
+            ext.strip().lower() if ext.strip().startswith(".") else f".{ext.strip().lower()}"
+            for ext in self.allowed_image_extensions.split(",")
+            if ext.strip()
+        )
+
+    @property
+    def text_extension_set(self) -> frozenset[str]:
+        return frozenset(
+            ext.strip().lower() if ext.strip().startswith(".") else f".{ext.strip().lower()}"
+            for ext in self.allowed_text_extensions.split(",")
+            if ext.strip()
+        )
+
+    @property
     def all_allowed_extensions(self) -> frozenset[str]:
-        return self.excel_extension_set | self.pdf_extension_set
+        return (
+            self.excel_extension_set
+            | self.pdf_extension_set
+            | self.image_extension_set
+            | self.text_extension_set
+        )
 
     @property
     def max_upload_size_bytes(self) -> int:

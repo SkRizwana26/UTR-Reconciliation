@@ -59,6 +59,12 @@ ALLOWED_MIME_BY_EXTENSION: dict[str, frozenset[str]] = {
             "application/octet-stream",
         }
     ),
+    ".png": frozenset({"image/png", "application/octet-stream"}),
+    ".jpg": frozenset({"image/jpeg", "image/jpg", "application/octet-stream"}),
+    ".jpeg": frozenset({"image/jpeg", "image/jpg", "application/octet-stream"}),
+    ".tif": frozenset({"image/tiff", "image/x-tiff", "application/octet-stream"}),
+    ".tiff": frozenset({"image/tiff", "image/x-tiff", "application/octet-stream"}),
+    ".txt": frozenset({"text/plain", "text/csv", "application/octet-stream"}),
 }
 
 # Known file signatures (magic bytes)
@@ -66,6 +72,11 @@ MAGIC_SIGNATURES: dict[str, tuple[bytes, ...]] = {
     ".pdf": (b"%PDF-",),
     ".xlsx": (b"PK\x03\x04", b"PK\x05\x06", b"PK\x07\x08"),
     ".xls": (b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1",),
+    ".png": (b"\x89PNG\r\n\x1a\n",),
+    ".jpg": (b"\xff\xd8\xff",),
+    ".jpeg": (b"\xff\xd8\xff",),
+    ".tif": (b"II*\x00", b"MM\x00*"),
+    ".tiff": (b"II*\x00", b"MM\x00*"),
 }
 
 _SAFE_FILENAME_RE = re.compile(r"[^a-zA-Z0-9._-]")
@@ -133,10 +144,16 @@ def extract_extension(filename: str) -> str:
 
 
 def classify_extension(extension: str, settings: Settings) -> str:
-    """Return 'excel' or 'pdf' for allowlisted extensions, otherwise raise."""
+    """Return 'excel' or 'pdf' for allowlisted extensions, otherwise raise.
+
+    Images and plain-text statements are supported in both upload slots and are
+    classified as 'pdf' by default unless the caller specifies `expected_category`.
+    """
     if extension in settings.excel_extension_set:
         return "excel"
     if extension in settings.pdf_extension_set:
+        return "pdf"
+    if extension in settings.image_extension_set or extension in settings.text_extension_set:
         return "pdf"
     allowed = ", ".join(sorted(settings.all_allowed_extensions))
     raise UnsupportedFileTypeError(
@@ -191,17 +208,17 @@ def verify_magic_bytes(extension: str, header: bytes) -> tuple[bool, list[str]]:
             )
         return True, warnings
 
-    # CSV is plain text; reject files containing null bytes (likely binary)
-    if extension == ".csv":
+    # CSV / TXT are plain text; reject files containing null bytes (likely binary)
+    if extension in {".csv", ".txt"}:
         if b"\x00" in header:
             raise FileValidationError(
-                "CSV file appears to contain binary content.",
-                code="BINARY_CSV_REJECTED",
+                f"{extension.upper()} file appears to contain binary content.",
+                code="BINARY_TEXT_REJECTED",
             )
         try:
             header.decode("utf-8-sig")
         except UnicodeDecodeError:
-            warnings.append("CSV header is not valid UTF-8; encoding detection will run during parsing.")
+            warnings.append(f"{extension.upper()} header is not valid UTF-8; encoding detection will run during parsing.")
         return True, warnings
 
     return False, warnings
@@ -226,11 +243,9 @@ def run_security_checks(
     category = classify_extension(extension, settings)
     checks.append("extension_allowlist")
 
-    if expected_category and category != expected_category:
-        raise UnsupportedFileTypeError(
-            f"Expected a '{expected_category}' file, but received '{category}' ({extension}).",
-            details={"expected_category": expected_category, "actual_category": category},
-        )
+    # Both upload slots accept all supported formats (.xlsx, .xls, .csv, .pdf, images, .txt).
+    if expected_category in {"excel", "pdf"}:
+        category = expected_category
 
     normalized_mime = validate_mime_type(extension, mime_type)
     checks.append("mime_type_allowlist")

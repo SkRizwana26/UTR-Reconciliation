@@ -36,9 +36,9 @@ import type {
   ReconciliationSessionDetail,
 } from '@/types/api';
 import {
+  ALL_SUPPORTED_ACCEPT,
+  ALL_SUPPORTED_EXTENSIONS,
   cn,
-  EXCEL_EXTENSIONS,
-  PDF_EXTENSIONS,
   WORKFLOW_STEPS,
 } from '@/utils/format';
 
@@ -477,8 +477,8 @@ export function NewReconciliationPage() {
                   category="excel"
                   title="Upload Excel / CSV Ledger"
                   description="Drag and drop your payout sheet or settlement register."
-                  acceptedExtensions={EXCEL_EXTENSIONS}
-                  acceptAttr=".xlsx,.xls,.csv"
+                  acceptedExtensions={ALL_SUPPORTED_EXTENSIONS}
+                  acceptAttr={ALL_SUPPORTED_ACCEPT}
                   maxSizeMb={capabilities?.max_upload_size_mb}
                   state={excelState}
                   onSelectFile={(file) =>
@@ -499,8 +499,8 @@ export function NewReconciliationPage() {
                   category="pdf"
                   title="Upload Bank Statement PDF"
                   description="Upload a digital or scanned bank statement PDF."
-                  acceptedExtensions={PDF_EXTENSIONS}
-                  acceptAttr=".pdf,application/pdf"
+                  acceptedExtensions={ALL_SUPPORTED_EXTENSIONS}
+                  acceptAttr={ALL_SUPPORTED_ACCEPT}
                   maxSizeMb={capabilities?.max_upload_size_mb}
                   state={pdfState}
                   onSelectFile={(file) =>

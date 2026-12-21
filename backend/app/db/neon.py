@@ -3,8 +3,11 @@
 Security & privacy invariants:
 - `DATABASE_URL` is loaded exclusively from `backend/.env` via `python-dotenv`
   and is NEVER hardcoded, logged, or exposed in API responses.
-- Table `mismatched_utrs` contains ONLY one column: `utr_number TEXT PRIMARY KEY`.
-- No amounts, customer details, files, or session data are ever stored.
+- Table `mismatched_utrs` stores:
+    - utr_number (TEXT, PRIMARY KEY)
+    - transaction_date (TEXT, NULLABLE)
+    - amount_difference (TEXT, NULLABLE)  -- PDF Amount - Excel Amount
+- Safe non-destructive migration preserves all existing rows.
 """
 
 from __future__ import annotations
@@ -13,11 +16,16 @@ from pathlib import Path
 from threading import Lock
 
 from dotenv import load_dotenv
-from sqlalchemy import Engine, Text, create_engine
+from sqlalchemy import Engine, Text, create_engine, text
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 # Ensure backend/.env is loaded even if this module is imported standalone
 load_dotenv(Path(__file__).resolve().parents[2] / ".env", override=False)
+
+MIGRATION_STATEMENTS: tuple[str, ...] = (
+    "ALTER TABLE mismatched_utrs ADD COLUMN IF NOT EXISTS transaction_date TEXT;",
+    "ALTER TABLE mismatched_utrs ADD COLUMN IF NOT EXISTS amount_difference TEXT;",
+)
 
 
 class Base(DeclarativeBase):
@@ -25,11 +33,13 @@ class Base(DeclarativeBase):
 
 
 class MismatchedUtr(Base):
-    """Stores ONLY unique normalized mismatched/missing UTR numbers."""
+    """Permanently stored mismatched UTR records."""
 
     __tablename__ = "mismatched_utrs"
 
     utr_number: Mapped[str] = mapped_column(Text, primary_key=True)
+    transaction_date: Mapped[str | None] = mapped_column(Text, nullable=True)
+    amount_difference: Mapped[str | None] = mapped_column(Text, nullable=True)
 
 
 _engine_lock = Lock()
@@ -45,6 +55,14 @@ def normalize_sqlalchemy_url(raw_url: str) -> str:
     if url.startswith("postgresql://"):
         return "postgresql+psycopg://" + url[len("postgresql://") :]
     return url
+
+
+def run_mismatched_utrs_migration(engine: Engine) -> None:
+    """Create `mismatched_utrs` and safely add new nullable columns without data loss."""
+    Base.metadata.create_all(bind=engine, tables=[MismatchedUtr.__table__])
+    with engine.begin() as conn:
+        for stmt in MIGRATION_STATEMENTS:
+            conn.execute(text(stmt))
 
 
 def get_engine(database_url: str) -> Engine:

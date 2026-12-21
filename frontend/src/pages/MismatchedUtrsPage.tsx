@@ -20,6 +20,22 @@ import {
 import { extractApiErrorMessage } from '@/services/apiClient';
 import type { MismatchedUtrItem } from '@/types/api';
 
+function formatDifference(value: string | null | undefined): string {
+  if (value === null || value === undefined || value.trim() === '') return 'N/A';
+  const raw = value.trim();
+  const num = Number(raw);
+  if (Number.isNaN(num)) return raw;
+  const absFormatted = new Intl.NumberFormat('en-IN', {
+    style: 'currency',
+    currency: 'INR',
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  }).format(Math.abs(num));
+  if (num < 0) return `-${absFormatted}`;
+  if (num > 0) return `+${absFormatted}`;
+  return absFormatted;
+}
+
 export function MismatchedUtrsPage() {
   const { notify } = useToast();
   const [items, setItems] = useState<MismatchedUtrItem[]>([]);
@@ -200,11 +216,14 @@ export function MismatchedUtrsPage() {
               <table className="min-w-full divide-y divide-slate-200 text-left text-sm">
                 <thead className="bg-slate-50 text-xs font-semibold uppercase tracking-wide text-slate-600">
                   <tr>
-                    <th scope="col" className="w-24 px-6 py-3">
-                      S.No
-                    </th>
                     <th scope="col" className="px-6 py-3">
                       UTR Number
+                    </th>
+                    <th scope="col" className="px-6 py-3">
+                      Transaction Date
+                    </th>
+                    <th scope="col" className="px-6 py-3 text-right">
+                      Amount Difference
                     </th>
                     <th scope="col" className="w-28 px-6 py-3 text-right">
                       Action
@@ -212,28 +231,52 @@ export function MismatchedUtrsPage() {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 bg-white">
-                  {items.map((item, idx) => (
-                    <tr key={item.utr_number} className="hover:bg-slate-50">
-                      <td className="whitespace-nowrap px-6 py-3 text-slate-500 tabular-nums">
-                        {idx + 1}
-                      </td>
-                      <td className="whitespace-nowrap px-6 py-3 font-mono font-medium text-navy-900">
-                        {item.utr_number}
-                      </td>
-                      <td className="whitespace-nowrap px-6 py-3 text-right">
-                        <Button
-                          variant="ghost"
-                          size="sm"
-                          onClick={() => setDeleteTarget(item.utr_number)}
-                          aria-label={`Delete ${item.utr_number}`}
-                          className="text-red-600 hover:bg-red-50 hover:text-red-700"
+                  {items.map((item) => {
+                    const diffNum =
+                      item.amount_difference !== null &&
+                      item.amount_difference !== undefined &&
+                      item.amount_difference.trim() !== ''
+                        ? Number(item.amount_difference)
+                        : null;
+                    const diffClass =
+                      diffNum === null || Number.isNaN(diffNum)
+                        ? 'text-slate-500'
+                        : diffNum < 0
+                          ? 'text-red-700'
+                          : diffNum > 0
+                            ? 'text-emerald-700'
+                            : 'text-slate-700';
+
+                    return (
+                      <tr key={item.utr_number} className="hover:bg-slate-50">
+                        <td className="whitespace-nowrap px-6 py-3 font-mono font-medium text-navy-900">
+                          {item.utr_number}
+                        </td>
+                        <td className="whitespace-nowrap px-6 py-3 text-slate-700">
+                          {item.transaction_date && item.transaction_date.trim()
+                            ? item.transaction_date
+                            : 'N/A'}
+                        </td>
+                        <td
+                          className={`whitespace-nowrap px-6 py-3 text-right font-medium tabular-nums ${diffClass}`}
                         >
-                          <Trash2 className="h-4 w-4" />
-                          Delete
-                        </Button>
-                      </td>
-                    </tr>
-                  ))}
+                          {formatDifference(item.amount_difference)}
+                        </td>
+                        <td className="whitespace-nowrap px-6 py-3 text-right">
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            onClick={() => setDeleteTarget(item.utr_number)}
+                            aria-label={`Delete ${item.utr_number}`}
+                            className="text-red-600 hover:bg-red-50 hover:text-red-700"
+                          >
+                            <Trash2 className="h-4 w-4" />
+                            Delete
+                          </Button>
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>

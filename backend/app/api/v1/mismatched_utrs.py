@@ -33,9 +33,16 @@ async def get_mismatched_utrs(
     ),
     settings: Settings = Depends(get_settings),
 ) -> ApiResponse[MismatchedUtrListResponse]:
-    """Return ONLY stored mismatched UTR numbers from Neon PostgreSQL."""
-    utrs = list_mismatched_utrs(settings, q=q)
-    items = [MismatchedUtrItem(utr_number=u) for u in utrs]
+    """Return stored mismatched UTR records from Neon PostgreSQL."""
+    records = list_mismatched_utrs(settings, q=q)
+    items = [
+        MismatchedUtrItem(
+            utr_number=r.utr_number,
+            transaction_date=r.transaction_date,
+            amount_difference=r.amount_difference,
+        )
+        for r in records
+    ]
     return ApiResponse(
         success=True,
         message=f"Returned {len(items)} mismatched UTR number(s).",

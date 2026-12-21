@@ -275,6 +275,8 @@ export interface ReconciliationSessionFile {
 
 export interface MismatchedUtrItem {
   utr_number: string;
+  transaction_date?: string | null;
+  amount_difference?: string | null;
 }
 
 export interface MismatchedUtrListResponse {

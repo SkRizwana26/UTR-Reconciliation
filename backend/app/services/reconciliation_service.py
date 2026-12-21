@@ -4,6 +4,12 @@ from typing import Any
 
 from app.core.config import Settings
 from app.core.exceptions import FileValidationError
+from app.parsers.document_parser import (
+    as_excel_result,
+    as_pdf_result,
+    parse_image_file,
+    parse_text_file,
+)
 from app.parsers.excel_parser import ExcelExtractionResult, ExcelParser
 from app.parsers.pdf_parser import BankPDFParser, PDFExtractionResult
 from app.reconciliation.engine import (
@@ -249,23 +255,61 @@ def execute_reconciliation_from_files(
     request: ReconciliationRunRequest,
     settings: Settings,
 ) -> tuple[ReconciliationEngineResult, dict[str, Any], list[str]]:
-    """Parse both source files, resolve mappings, and execute the reconciliation engine."""
-    if excel_entry.category != "excel":
-        raise FileValidationError("excel_file_id must refer to an Excel or CSV file.")
-    if pdf_entry.category != "pdf":
-        raise FileValidationError("pdf_file_id must refer to a PDF file.")
+    """Parse both source files (any supported format), resolve mappings, and execute reconciliation."""
+    ext1 = excel_entry.extension.lower()
+    if ext1 in settings.excel_extension_set:
+        excel_res = ExcelParser().parse(
+            excel_entry.temp_path,
+            sheet_name=request.excel_mapping.sheet_name,
+        )
+    elif ext1 in settings.pdf_extension_set:
+        p1 = BankPDFParser(settings=settings).parse(excel_entry.temp_path, use_ocr=request.use_ocr)
+        excel_res = as_excel_result(file_type="pdf", headers=p1.headers, rows=p1.rows, warnings=p1.warnings)
+    elif ext1 in settings.image_extension_set:
+        headers, rows, _text, _conf, _avail, _needs, warnings = parse_image_file(excel_entry.temp_path, settings)
+        excel_res = as_excel_result(file_type=ext1.lstrip("."), headers=headers, rows=rows, warnings=warnings)
+    elif ext1 in settings.text_extension_set:
+        headers, rows, _text, warnings = parse_text_file(excel_entry.temp_path)
+        excel_res = as_excel_result(file_type="txt", headers=headers, rows=rows, warnings=warnings)
+    else:
+        raise FileValidationError(f"Unsupported file format '{ext1}'.")
 
-    excel_parser = ExcelParser()
-    pdf_parser = BankPDFParser(settings=settings)
-
-    excel_res = excel_parser.parse(
-        excel_entry.temp_path,
-        sheet_name=request.excel_mapping.sheet_name,
-    )
-    pdf_res = pdf_parser.parse(
-        pdf_entry.temp_path,
-        use_ocr=request.use_ocr,
-    )
+    ext2 = pdf_entry.extension.lower()
+    if ext2 in settings.pdf_extension_set:
+        pdf_res = BankPDFParser(settings=settings).parse(pdf_entry.temp_path, use_ocr=request.use_ocr)
+    elif ext2 in settings.image_extension_set:
+        headers, rows, text, conf, ocr_avail, needs_ver, warnings = parse_image_file(pdf_entry.temp_path, settings)
+        pdf_res = as_pdf_result(
+            extraction_method=f"ocr_{ext2.lstrip('.')}",
+            headers=headers,
+            rows=rows,
+            extracted_text=text,
+            warnings=warnings,
+            ocr_used=True,
+            ocr_available=ocr_avail,
+            mean_ocr_confidence=conf,
+            needs_manual_verification=needs_ver,
+        )
+    elif ext2 in settings.text_extension_set:
+        headers, rows, text, warnings = parse_text_file(pdf_entry.temp_path)
+        pdf_res = as_pdf_result(
+            extraction_method="text_txt",
+            headers=headers,
+            rows=rows,
+            extracted_text=text,
+            warnings=warnings,
+        )
+    elif ext2 in settings.excel_extension_set:
+        e2 = ExcelParser().parse(pdf_entry.temp_path)
+        pdf_res = as_pdf_result(
+            extraction_method=e2.file_type,
+            headers=e2.headers,
+            rows=e2.rows,
+            extracted_text="",
+            warnings=e2.warnings,
+        )
+    else:
+        raise FileValidationError(f"Unsupported file format '{ext2}'.")
 
     ex_utr = _resolve_column(
         requested=request.excel_mapping.utr_column,

@@ -4,6 +4,12 @@ from fastapi import APIRouter, Depends
 
 from app.core.config import Settings, get_settings
 from app.core.exceptions import FileValidationError
+from app.parsers.document_parser import (
+    as_excel_result,
+    as_pdf_result,
+    parse_image_file,
+    parse_text_file,
+)
 from app.parsers.excel_parser import ExcelParser
 from app.parsers.pdf_parser import BankPDFParser
 from app.schemas.common import ApiResponse
@@ -36,13 +42,39 @@ async def extract_excel(
     request: ExcelExtractionRequest,
     settings: Settings = Depends(get_settings),
 ) -> ApiResponse[ExcelExtractionResponse]:
-    """Parse an uploaded .xlsx, .xls, or .csv file while preserving exact UTR strings."""
+    """Parse uploaded file in Slot 1 (.xlsx, .xls, .csv, .pdf, images, or .txt)."""
     entry = session_store.get_file(request.file_id, settings)
-    if entry.category != "excel":
-        raise FileValidationError("Specified file_id does not belong to an Excel or CSV upload.")
-
-    parser = ExcelParser()
-    result = parser.parse(entry.temp_path, sheet_name=request.sheet_name)
+    ext = entry.extension.lower()
+    if ext in settings.excel_extension_set:
+        result = ExcelParser().parse(entry.temp_path, sheet_name=request.sheet_name)
+    elif ext in settings.pdf_extension_set:
+        pdf_res = BankPDFParser(settings=settings).parse(entry.temp_path, use_ocr=False)
+        result = as_excel_result(
+            file_type="pdf",
+            headers=pdf_res.headers,
+            rows=pdf_res.rows,
+            warnings=pdf_res.warnings,
+        )
+    elif ext in settings.image_extension_set:
+        headers, rows, _text, _conf, _used, _needs, warnings = parse_image_file(
+            entry.temp_path, settings
+        )
+        result = as_excel_result(
+            file_type=ext.lstrip("."),
+            headers=headers,
+            rows=rows,
+            warnings=warnings,
+        )
+    elif ext in settings.text_extension_set:
+        headers, rows, _text, warnings = parse_text_file(entry.temp_path)
+        result = as_excel_result(
+            file_type="txt",
+            headers=headers,
+            rows=rows,
+            warnings=warnings,
+        )
+    else:
+        raise FileValidationError(f"Unsupported file format '{ext}'.")
     data = serialize_excel_extraction(
         entry.file_id,
         result,
@@ -65,17 +97,52 @@ async def extract_pdf(
     request: PDFExtractionRequest,
     settings: Settings = Depends(get_settings),
 ) -> ApiResponse[PDFExtractionResponse]:
-    """Parse digital PDFs with PyMuPDF/pdfplumber and fall back to Tesseract OCR on scanned pages."""
+    """Parse uploaded file in Slot 2 (.pdf, images via OCR, .txt, .xlsx, .xls, or .csv)."""
     entry = session_store.get_file(request.file_id, settings)
-    if entry.category != "pdf":
-        raise FileValidationError("Specified file_id does not belong to a PDF upload.")
-
-    parser = BankPDFParser(settings=settings)
-    result = parser.parse(
-        entry.temp_path,
-        use_ocr=request.use_ocr,
-        ocr_confidence_threshold=request.ocr_confidence_threshold,
-    )
+    ext = entry.extension.lower()
+    if ext in settings.pdf_extension_set:
+        result = BankPDFParser(settings=settings).parse(
+            entry.temp_path,
+            use_ocr=request.use_ocr,
+            ocr_confidence_threshold=request.ocr_confidence_threshold,
+        )
+    elif ext in settings.image_extension_set:
+        headers, rows, text, conf, ocr_avail, needs_ver, warnings = parse_image_file(
+            entry.temp_path,
+            settings,
+            confidence_threshold=request.ocr_confidence_threshold,
+        )
+        result = as_pdf_result(
+            extraction_method=f"ocr_{ext.lstrip('.')}",
+            headers=headers,
+            rows=rows,
+            extracted_text=text,
+            warnings=warnings,
+            ocr_used=True,
+            ocr_available=ocr_avail,
+            mean_ocr_confidence=conf,
+            needs_manual_verification=needs_ver,
+        )
+    elif ext in settings.text_extension_set:
+        headers, rows, text, warnings = parse_text_file(entry.temp_path)
+        result = as_pdf_result(
+            extraction_method="text_txt",
+            headers=headers,
+            rows=rows,
+            extracted_text=text,
+            warnings=warnings,
+        )
+    elif ext in settings.excel_extension_set:
+        ex_res = ExcelParser().parse(entry.temp_path)
+        result = as_pdf_result(
+            extraction_method=ex_res.file_type,
+            headers=ex_res.headers,
+            rows=ex_res.rows,
+            extracted_text="",
+            warnings=ex_res.warnings,
+        )
+    else:
+        raise FileValidationError(f"Unsupported file format '{ext}'.")
     data = serialize_pdf_extraction(
         entry.file_id,
         result,

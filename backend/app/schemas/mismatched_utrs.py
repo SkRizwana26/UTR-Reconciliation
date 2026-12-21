@@ -1,16 +1,18 @@
-"""Pydantic schemas for permanent mismatched UTR storage (strictly UTR numbers only)."""
+"""Pydantic schemas for permanent mismatched UTR storage."""
 
 from pydantic import BaseModel, Field
 
 
 class MismatchedUtrItem(BaseModel):
-    """A single permanently stored mismatched UTR number (no financial data)."""
+    """A permanently stored mismatched UTR record."""
 
     utr_number: str = Field(..., min_length=1, max_length=128)
+    transaction_date: str | None = Field(default=None, max_length=64)
+    amount_difference: str | None = Field(default=None, max_length=64)
 
 
 class MismatchedUtrListResponse(BaseModel):
-    """List of permanently stored mismatched UTR numbers."""
+    """List of permanently stored mismatched UTR records."""
 
     items: list[MismatchedUtrItem] = Field(default_factory=list)
     total: int = 0
