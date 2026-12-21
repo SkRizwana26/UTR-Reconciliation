@@ -1,0 +1,43 @@
+# Dependencies
+node_modules/
+frontend/dist/
+frontend/dist-ssr/
+frontend/coverage/
+frontend/playwright-report/
+frontend/test-results/
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+env/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Environment & secrets
+.env
+.env.local
+.env.*.local
+*.key
+*.pem
+
+# Temporary uploaded financial files (never commit)
+tmp/
+uploads/
+temp_uploads/
+*.xlsx
+*.xls
+*.csv
+*.pdf
+
+# Keep explicit sample docs or lockfiles if ever needed
+!docs/**/*.pdf
+
+# IDE & OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+*.log
+npm-debug.log*

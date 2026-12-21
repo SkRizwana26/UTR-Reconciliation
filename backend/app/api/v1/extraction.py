@@ -1,0 +1,192 @@
+"""Excel/CSV and PDF extraction endpoints (/api/v1/extraction/*)."""
+
+from fastapi import APIRouter, Depends
+
+from app.core.config import Settings, get_settings
+from app.core.exceptions import FileValidationError
+from app.parsers.excel_parser import ExcelParser
+from app.parsers.pdf_parser import BankPDFParser
+from app.schemas.common import ApiResponse
+from app.schemas.files import (
+    ColumnMetadata,
+    ExcelExtractionRequest,
+    ExcelExtractionResponse,
+    FileCategory,
+    FilePreviewRequest,
+    FilePreviewResponse,
+    PDFExtractionRequest,
+    PDFExtractionResponse,
+    SuggestedMapping,
+)
+from app.services.reconciliation_service import (
+    serialize_excel_extraction,
+    serialize_pdf_extraction,
+)
+from app.services.session_store import session_store
+
+router = APIRouter(prefix="/extraction", tags=["Data Extraction"])
+
+
+@router.post(
+    "/excel",
+    response_model=ApiResponse[ExcelExtractionResponse],
+    summary="Extract worksheets, headers, suggested mappings, and rows from Excel/CSV",
+)
+async def extract_excel(
+    request: ExcelExtractionRequest,
+    settings: Settings = Depends(get_settings),
+) -> ApiResponse[ExcelExtractionResponse]:
+    """Parse an uploaded .xlsx, .xls, or .csv file while preserving exact UTR strings."""
+    entry = session_store.get_file(request.file_id, settings)
+    if entry.category != "excel":
+        raise FileValidationError("Specified file_id does not belong to an Excel or CSV upload.")
+
+    parser = ExcelParser()
+    result = parser.parse(entry.temp_path, sheet_name=request.sheet_name)
+    data = serialize_excel_extraction(
+        entry.file_id,
+        result,
+        limit=request.limit,
+        offset=request.offset,
+    )
+    return ApiResponse(
+        success=True,
+        message=f"Extracted {result.total_rows} row(s) from sheet '{result.selected_sheet}'.",
+        data=data,
+    )
+
+
+@router.post(
+    "/pdf",
+    response_model=ApiResponse[PDFExtractionResponse],
+    summary="Extract tables, audit text, and OCR diagnostics from digital/scanned Bank PDF",
+)
+async def extract_pdf(
+    request: PDFExtractionRequest,
+    settings: Settings = Depends(get_settings),
+) -> ApiResponse[PDFExtractionResponse]:
+    """Parse digital PDFs with PyMuPDF/pdfplumber and fall back to Tesseract OCR on scanned pages."""
+    entry = session_store.get_file(request.file_id, settings)
+    if entry.category != "pdf":
+        raise FileValidationError("Specified file_id does not belong to a PDF upload.")
+
+    parser = BankPDFParser(settings=settings)
+    result = parser.parse(
+        entry.temp_path,
+        use_ocr=request.use_ocr,
+        ocr_confidence_threshold=request.ocr_confidence_threshold,
+    )
+    data = serialize_pdf_extraction(
+        entry.file_id,
+        result,
+        limit=request.limit,
+        offset=request.offset,
+    )
+    return ApiResponse(
+        success=True,
+        message=f"Processed {result.page_count} page(s) using {result.extraction_method}.",
+        data=data,
+    )
+
+
+@router.post(
+    "/{file_id}/preview",
+    response_model=ApiResponse[FilePreviewResponse],
+    summary="Unified preview of extracted records for an uploaded Excel or PDF file",
+)
+async def preview_extracted_records(
+    file_id: str,
+    request: FilePreviewRequest,
+    settings: Settings = Depends(get_settings),
+) -> ApiResponse[FilePreviewResponse]:
+    """Preview extracted records and detected columns for either spreadsheet or PDF uploads."""
+    entry = session_store.get_file(file_id, settings)
+    if entry.category == "excel":
+        res = ExcelParser().parse(entry.temp_path, sheet_name=request.sheet_name)
+        return ApiResponse(
+            success=True,
+            message="Excel/CSV preview extracted.",
+            data=FilePreviewResponse(
+                file_id=entry.file_id,
+                source_type=FileCategory.EXCEL,
+                columns=[
+                    ColumnMetadata(
+                        name=c.name,
+                        inferred_type=c.inferred_type,
+                        sample_values=c.sample_values,
+                        null_count=c.null_count,
+                    )
+                    for c in res.columns
+                ],
+                rows=res.rows[request.offset : request.offset + request.limit],
+                total_rows_detected=res.total_rows,
+                extraction_method=res.file_type,
+                suggested_mapping=SuggestedMapping(
+                    utr_column=res.suggested_utr_column,
+                    amount_column=res.suggested_amount_column,
+                    date_column=res.suggested_date_column,
+                    description_column=res.suggested_description_column,
+                ),
+                warnings=res.warnings,
+            ),
+        )
+
+    pdf_res = BankPDFParser(settings=settings).parse(entry.temp_path, use_ocr=request.use_ocr)
+    return ApiResponse(
+        success=True,
+        message="PDF preview extracted.",
+        data=FilePreviewResponse(
+            file_id=entry.file_id,
+            source_type=FileCategory.PDF,
+            columns=[
+                ColumnMetadata(
+                    name=c.name,
+                    inferred_type=c.inferred_type,
+                    sample_values=c.sample_values,
+                    null_count=c.null_count,
+                )
+                for c in pdf_res.columns
+            ],
+            rows=pdf_res.rows[request.offset : request.offset + request.limit],
+            total_rows_detected=pdf_res.total_rows,
+            extraction_method=pdf_res.extraction_method,
+            suggested_mapping=SuggestedMapping(
+                utr_column=pdf_res.suggested_utr_column,
+                amount_column=pdf_res.suggested_amount_column,
+                date_column=pdf_res.suggested_date_column,
+                description_column=pdf_res.suggested_description_column,
+            ),
+            warnings=pdf_res.warnings,
+        ),
+    )
+
+
+@router.get(
+    "/{file_id}/columns",
+    response_model=ApiResponse[list[ColumnMetadata]],
+    summary="List detected columns for an uploaded file",
+)
+async def get_detected_columns(
+    file_id: str,
+    settings: Settings = Depends(get_settings),
+) -> ApiResponse[list[ColumnMetadata]]:
+    """Return detected column headers and inferred types for an uploaded file."""
+    entry = session_store.get_file(file_id, settings)
+    if entry.category == "excel":
+        cols = ExcelParser().parse(entry.temp_path).columns
+    else:
+        cols = BankPDFParser(settings=settings).parse(entry.temp_path).columns
+
+    return ApiResponse(
+        success=True,
+        message=f"Detected {len(cols)} column(s).",
+        data=[
+            ColumnMetadata(
+                name=c.name,
+                inferred_type=c.inferred_type,
+                sample_values=c.sample_values,
+                null_count=c.null_count,
+            )
+            for c in cols
+        ],
+    )

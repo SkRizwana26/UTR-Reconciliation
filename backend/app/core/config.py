@@ -1,0 +1,113 @@
+"""Centralized environment-based configuration for the UTR Reconciliation API."""
+
+from functools import lru_cache
+from pathlib import Path
+import tempfile
+from typing import Literal
+
+from dotenv import load_dotenv
+from pydantic import Field, field_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+# Load backend/.env securely before Settings reads environment variables
+load_dotenv(Path(__file__).resolve().parents[2] / ".env", override=False)
+
+
+class Settings(BaseSettings):
+    """Application settings loaded from environment variables and optional .env files."""
+
+    model_config = SettingsConfigDict(
+        env_file=(".env", "../.env"),
+        env_file_encoding="utf-8",
+        case_sensitive=False,
+        extra="ignore",
+    )
+
+    # Application metadata
+    app_name: str = Field(default="UTR Reconciliation API")
+    app_version: str = Field(default="0.1.0")
+    app_env: Literal["development", "staging", "production", "test"] = Field(
+        default="development"
+    )
+    debug: bool = Field(default=False)
+    log_level: str = Field(default="INFO")
+
+    # API server
+    api_v1_prefix: str = Field(default="/api/v1")
+    host: str = Field(default="127.0.0.1")
+    port: int = Field(default=8000, ge=1, le=65535)
+
+    # CORS (comma-separated string in env)
+    cors_origins: str = Field(
+        default="http://localhost:5173,http://127.0.0.1:5173"
+    )
+
+    # Security & upload limits
+    max_upload_size_mb: int = Field(default=25, ge=1, le=200)
+    allowed_excel_extensions: str = Field(default=".xlsx,.xls,.csv")
+    allowed_pdf_extensions: str = Field(default=".pdf")
+    temp_upload_dir: str = Field(default="")
+    retention_minutes: int = Field(default=30, ge=1, le=1440)
+    enable_persistent_storage: bool = Field(default=False)
+    rate_limit_requests_per_minute: int = Field(default=120, ge=10, le=10000)
+
+    # Neon Serverless PostgreSQL (stores ONLY mismatched UTR numbers permanently)
+    database_url: str = Field(default="")
+
+    # OCR settings (external Tesseract binary)
+    tesseract_cmd: str = Field(default="")
+    ocr_language: str = Field(default="eng")
+    ocr_dpi: int = Field(default=300, ge=150, le=600)
+
+    @field_validator("log_level")
+    @classmethod
+    def normalize_log_level(cls, value: str) -> str:
+        allowed = {"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"}
+        normalized = value.upper().strip()
+        if normalized not in allowed:
+            raise ValueError(f"LOG_LEVEL must be one of {sorted(allowed)}")
+        return normalized
+
+    @property
+    def cors_origin_list(self) -> list[str]:
+        return [origin.strip() for origin in self.cors_origins.split(",") if origin.strip()]
+
+    @property
+    def excel_extension_set(self) -> frozenset[str]:
+        return frozenset(
+            ext.strip().lower() if ext.strip().startswith(".") else f".{ext.strip().lower()}"
+            for ext in self.allowed_excel_extensions.split(",")
+            if ext.strip()
+        )
+
+    @property
+    def pdf_extension_set(self) -> frozenset[str]:
+        return frozenset(
+            ext.strip().lower() if ext.strip().startswith(".") else f".{ext.strip().lower()}"
+            for ext in self.allowed_pdf_extensions.split(",")
+            if ext.strip()
+        )
+
+    @property
+    def all_allowed_extensions(self) -> frozenset[str]:
+        return self.excel_extension_set | self.pdf_extension_set
+
+    @property
+    def max_upload_size_bytes(self) -> int:
+        return self.max_upload_size_mb * 1024 * 1024
+
+    @property
+    def resolved_temp_dir(self) -> Path:
+        """Return a dedicated, resolved temp directory for ephemeral file handling."""
+        if self.temp_upload_dir.strip():
+            target = Path(self.temp_upload_dir).expanduser().resolve()
+        else:
+            target = Path(tempfile.gettempdir()).resolve() / "utr_reconciliation_ephemeral"
+        target.mkdir(parents=True, exist_ok=True)
+        return target
+
+
+@lru_cache(maxsize=1)
+def get_settings() -> Settings:
+    """Return cached application settings instance."""
+    return Settings()
