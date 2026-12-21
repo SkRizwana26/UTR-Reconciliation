@@ -346,6 +346,8 @@ export interface ReconciliationHistoryItem {
   missing_count: number;
   duplicate_count: number;
   discrepancy_count: number;
+  mismatch_discrepancy_amount?: string;
+  missing_discrepancy_amount?: string;
   total_absolute_discrepancy: string;
 }
 

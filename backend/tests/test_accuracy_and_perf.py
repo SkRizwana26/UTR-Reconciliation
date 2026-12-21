@@ -184,6 +184,89 @@ def test_six_sheet_xlsx_and_multipage_pdf_reports_and_auth_check():
     assert len(allowed.content) == len(xlsx_rep.content)
 
 
+def test_total_discrepancy_amount_formula_and_edge_cases():
+    """Verify Total Discrepancy Amount = sum(ABS(PDF - Excel) mismatches) + sum(missing amounts)."""
+    # 1. Exact prompt example: Expected = 250 + 1500 + 2000 = 3750.00
+    res_example = reconcile_transactions(
+        excel_rows=[
+            {"_row_number": 2, "UTR": "UTR001", "Amount": "5000.00"},
+            {"_row_number": 3, "UTR": "UTR002", "Amount": "1500.00"},
+            {"_row_number": 4, "UTR": "UTR004", "Amount": "3000.00"},
+        ],
+        pdf_rows=[
+            {"_row_number": 1, "UTR": "UTR001", "Amount": "5250.00"},
+            {"_row_number": 2, "UTR": "UTR003", "Amount": "2000.00"},
+            {"_row_number": 3, "UTR": "UTR004", "Amount": "3000.00"},
+        ],
+        excel_utr_column="UTR",
+        excel_amount_column="Amount",
+        pdf_utr_column="UTR",
+        pdf_amount_column="Amount",
+    )
+    assert res_example.summary.total_absolute_discrepancy == Decimal("3750.00")
+
+    # 2. Only amount mismatches (positive and negative variances)
+    res_mis = reconcile_transactions(
+        excel_rows=[
+            {"_row_number": 2, "UTR": "M1", "Amount": "1000.00"},
+            {"_row_number": 3, "UTR": "M2", "Amount": "2000.00"},
+        ],
+        pdf_rows=[
+            {"_row_number": 1, "UTR": "M1", "Amount": "1200.00"},
+            {"_row_number": 2, "UTR": "M2", "Amount": "1700.00"},
+        ],
+        excel_utr_column="UTR",
+        excel_amount_column="Amount",
+        pdf_utr_column="UTR",
+        pdf_amount_column="Amount",
+    )
+    assert res_mis.summary.total_absolute_discrepancy == Decimal("500.00")
+
+    # 3. Only missing transactions
+    res_miss = reconcile_transactions(
+        excel_rows=[{"_row_number": 2, "UTR": "EX1", "Amount": "800.00"}],
+        pdf_rows=[{"_row_number": 1, "UTR": "PD1", "Amount": "1200.00"}],
+        excel_utr_column="UTR",
+        excel_amount_column="Amount",
+        pdf_utr_column="UTR",
+        pdf_amount_column="Amount",
+    )
+    assert res_miss.summary.total_absolute_discrepancy == Decimal("2000.00")
+
+    # 4. All matched (including zero amount) -> 0.00
+    res_all_match = reconcile_transactions(
+        excel_rows=[
+            {"_row_number": 2, "UTR": "OK1", "Amount": "4500.00"},
+            {"_row_number": 3, "UTR": "OK2", "Amount": "0.00"},
+        ],
+        pdf_rows=[
+            {"_row_number": 1, "UTR": "OK1", "Amount": "4500.00"},
+            {"_row_number": 2, "UTR": "OK2", "Amount": "0.00"},
+        ],
+        excel_utr_column="UTR",
+        excel_amount_column="Amount",
+        pdf_utr_column="UTR",
+        pdf_amount_column="Amount",
+    )
+    assert res_all_match.summary.total_absolute_discrepancy == Decimal("0.00")
+
+    # 5. Duplicate UTRs aggregated without double-counting
+    res_dup = reconcile_transactions(
+        excel_rows=[
+            {"_row_number": 2, "UTR": "DUP1", "Amount": "2000.00"},
+            {"_row_number": 3, "UTR": "DUP1", "Amount": "3000.00"},
+        ],
+        pdf_rows=[
+            {"_row_number": 1, "UTR": "DUP1", "Amount": "5200.00"},
+        ],
+        excel_utr_column="UTR",
+        excel_amount_column="Amount",
+        pdf_utr_column="UTR",
+        pdf_amount_column="Amount",
+    )
+    assert res_dup.summary.total_absolute_discrepancy == Decimal("200.00")
+
+
 def test_performance_benchmarks_100_1k_5k_10k():
     for size in (100, 1000, 5000, 10000):
         excel_rows = [

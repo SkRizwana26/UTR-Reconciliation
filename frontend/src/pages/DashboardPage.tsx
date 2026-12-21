@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
   FilePlus2,
@@ -33,15 +33,20 @@ export function DashboardPage() {
   const { health, capabilities, loading, error, refresh } = useSystemStatus();
   const [history, setHistory] = useState<ReconciliationHistoryItem[]>([]);
 
+  const loadHistory = useCallback(async (signal?: AbortSignal) => {
+    try {
+      const res = await fetchReconciliationHistory(signal);
+      setHistory(res.data?.items ?? []);
+    } catch {
+      if (!signal?.aborted) setHistory([]);
+    }
+  }, []);
+
   useEffect(() => {
     const controller = new AbortController();
-    fetchReconciliationHistory(controller.signal)
-      .then((res) => setHistory(res.data?.items ?? []))
-      .catch(() => {
-        if (!controller.signal.aborted) setHistory([]);
-      });
+    void loadHistory(controller.signal);
     return () => controller.abort();
-  }, []);
+  }, [loadHistory]);
 
   const stats = useMemo(() => {
     const completed = history.filter((h) => h.status === 'completed');
@@ -49,8 +54,17 @@ export function DashboardPage() {
     const matched = completed.reduce((acc, h) => acc + h.matched_count, 0);
     const mismatched = completed.reduce((acc, h) => acc + h.mismatched_count, 0);
     const missing = completed.reduce((acc, h) => acc + h.missing_count, 0);
-    const totalDiscAmt = completed.reduce(
-      (acc, h) => acc + Number(h.total_absolute_discrepancy || 0),
+    const toPaise = (v?: string) => Math.round(Number(v || 0) * 100) || 0;
+    const mismatchPaise = completed.reduce(
+      (acc, h) => acc + toPaise(h.mismatch_discrepancy_amount),
+      0
+    );
+    const missingPaise = completed.reduce(
+      (acc, h) => acc + toPaise(h.missing_discrepancy_amount),
+      0
+    );
+    const totalDiscPaise = completed.reduce(
+      (acc, h) => acc + toPaise(h.total_absolute_discrepancy),
       0
     );
 
@@ -69,7 +83,9 @@ export function DashboardPage() {
       matched,
       mismatched,
       missing,
-      totalDiscAmt: totalDiscAmt.toFixed(2),
+      mismatchDiscAmt: (mismatchPaise / 100).toFixed(2),
+      missingDiscAmt: (missingPaise / 100).toFixed(2),
+      totalDiscAmt: (totalDiscPaise / 100).toFixed(2),
       chartData,
     };
   }, [history]);
@@ -84,7 +100,10 @@ export function DashboardPage() {
             <Button
               variant="outline"
               size="md"
-              onClick={() => void refresh()}
+              onClick={() => {
+                void refresh();
+                void loadHistory();
+              }}
               disabled={loading}
             >
               <RefreshCw
@@ -166,7 +185,11 @@ export function DashboardPage() {
               ? formatCurrency('0.00', preferences.currency)
               : formatCurrency(stats.totalDiscAmt, preferences.currency)
           }
-          helper="Sum of absolute discrepancies"
+          helper={
+            Number(stats.totalDiscAmt) > 0
+              ? `Mismatch ${formatCurrency(stats.mismatchDiscAmt, preferences.currency)} + Missing ${formatCurrency(stats.missingDiscAmt, preferences.currency)}`
+              : 'Mismatches + missing amounts'
+          }
           icon={AlertTriangle}
           tone={Number(stats.totalDiscAmt) > 0 ? 'danger' : 'default'}
         />

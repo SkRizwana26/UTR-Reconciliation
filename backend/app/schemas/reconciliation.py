@@ -248,6 +248,8 @@ class ReconciliationHistoryItem(BaseModel):
     missing_count: int = 0
     duplicate_count: int = 0
     discrepancy_count: int = 0
+    mismatch_discrepancy_amount: str = "0.00"
+    missing_discrepancy_amount: str = "0.00"
     total_absolute_discrepancy: str = "0.00"
 
 

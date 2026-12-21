@@ -52,8 +52,11 @@ async def list_reconciliation_history(
         missing = 0
         duplicates = 0
         discrepancies = 0
+        mismatch_disc_amt = "0.00"
+        missing_disc_amt = "0.00"
         abs_discrepancy = "0.00"
         if sess.result is not None:
+            from decimal import Decimal
             s = sess.result.summary
             total_records = s.total_reconciled_groups
             matched = s.matched_count
@@ -61,7 +64,18 @@ async def list_reconciliation_history(
             missing = s.missing_in_excel_count + s.missing_in_pdf_count
             duplicates = len(sess.result.duplicates)
             discrepancies = mismatched + missing
-            abs_discrepancy = f"{s.total_absolute_discrepancy:.2f}"
+            mismatch_sum = Decimal("0")
+            missing_sum = Decimal("0")
+            for g in sess.result.transactions:
+                if g.status == MatchCategory.AMOUNT_MISMATCH.value and g.absolute_difference is not None:
+                    mismatch_sum += g.absolute_difference
+                elif g.status == MatchCategory.MISSING_IN_EXCEL.value and g.pdf_amount is not None:
+                    missing_sum += abs(g.pdf_amount)
+                elif g.status == MatchCategory.MISSING_IN_PDF.value and g.excel_amount is not None:
+                    missing_sum += abs(g.excel_amount)
+            mismatch_disc_amt = f"{mismatch_sum:.2f}"
+            missing_disc_amt = f"{missing_sum:.2f}"
+            abs_discrepancy = f"{(mismatch_sum + missing_sum):.2f}"
         items.append(
             ReconciliationHistoryItem(
                 job_id=sess.session_id,
@@ -76,6 +90,8 @@ async def list_reconciliation_history(
                 missing_count=missing,
                 duplicate_count=duplicates,
                 discrepancy_count=discrepancies,
+                mismatch_discrepancy_amount=mismatch_disc_amt,
+                missing_discrepancy_amount=missing_disc_amt,
                 total_absolute_discrepancy=abs_discrepancy,
             )
         )
