@@ -16,6 +16,7 @@ class MismatchedUtrListResponse(BaseModel):
 
     items: list[MismatchedUtrItem] = Field(default_factory=list)
     total: int = 0
+    total_stored: int | None = None
     search_query: str | None = None
 
 
@@ -30,6 +31,19 @@ class MismatchedUtrDeleteResponse(BaseModel):
 
     utr_number: str
     deleted: bool
+
+
+class MismatchedUtrBulkDeleteRequest(BaseModel):
+    """Request payload for bulk deleting stored mismatched UTRs."""
+
+    utr_numbers: list[str] = Field(..., min_length=1, max_length=1000)
+
+
+class MismatchedUtrBulkDeleteResponse(BaseModel):
+    """Result of bulk deleting stored mismatched UTR numbers."""
+
+    deleted_utrs: list[str] = Field(default_factory=list)
+    deleted_count: int = 0
 
 
 class MismatchedUtrPersistenceStatus(BaseModel):

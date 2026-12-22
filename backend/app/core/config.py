@@ -10,15 +10,21 @@ from dotenv import load_dotenv
 from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+_BACKEND_ENV_PATH = Path(__file__).resolve().parents[2] / ".env"
+
+# Allow backend/.env to populate DATABASE_URL even if an empty placeholder exists in the shell
+if os.environ.get("DATABASE_URL") == "" and _BACKEND_ENV_PATH.exists():
+    os.environ.pop("DATABASE_URL", None)
+
 # Load backend/.env securely before Settings reads environment variables
-load_dotenv(Path(__file__).resolve().parents[2] / ".env", override=False)
+load_dotenv(_BACKEND_ENV_PATH, override=False)
 
 
 class Settings(BaseSettings):
     """Application settings loaded from environment variables and optional .env files."""
 
     model_config = SettingsConfigDict(
-        env_file=(".env", "../.env"),
+        env_file=(_BACKEND_ENV_PATH, ".env", "../.env"),
         env_file_encoding="utf-8",
         case_sensitive=False,
         extra="ignore",

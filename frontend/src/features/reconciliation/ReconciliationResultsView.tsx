@@ -657,9 +657,11 @@ export function ReconciliationResultsView({
                             <td
                               className={cn(
                                 'tabular-nums whitespace-nowrap px-4 py-2.5 text-right font-medium',
-                                diffNum === 0
-                                  ? 'text-emerald-700'
-                                  : 'text-red-700'
+                                row.status === 'AMOUNT_MISMATCH'
+                                  ? 'text-red-700'
+                                  : row.status === 'MATCHED' || diffNum === 0
+                                    ? 'text-emerald-700'
+                                    : 'text-amber-700'
                               )}
                             >
                               {formatCurrency(row.difference, preferences.currency)}

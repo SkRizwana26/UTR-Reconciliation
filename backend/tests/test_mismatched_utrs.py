@@ -56,9 +56,9 @@ def _build_image(fmt: str) -> bytes:
     return buf.getvalue()
 
 
-def test_sqlalchemy_schema_has_three_columns() -> None:
+def test_sqlalchemy_schema_has_expected_columns() -> None:
     cols = [c.name for c in MismatchedUtr.__table__.columns]
-    assert cols == ["utr_number", "transaction_date", "amount_difference"]
+    assert cols == ["utr_number", "transaction_date", "amount_difference", "status"]
     assert MismatchedUtr.__table__.c.utr_number.primary_key is True
 
 
@@ -185,8 +185,8 @@ def test_reconciliation_saves_utr_date_and_difference_and_handles_duplicates(
             assert fake_db["UTR100002"].amount_difference == "500.00"
             assert fake_db["UTR100003"].transaction_date == "20-12-2026"
             assert fake_db["UTR100003"].amount_difference == "-250.00"
-            assert fake_db["UTR100004"].transaction_date == "19-12-2026"
-            assert fake_db["UTR100004"].amount_difference == "-1000.00"
+            # Missing-in-PDF / Missing-in-Excel must NOT be stored permanently
+            assert "UTR100004" not in fake_db
             # Existing record preserved with NULL fields (shown as N/A in UI)
             assert fake_db["EXISTING001"].transaction_date is None
             assert fake_db["EXISTING001"].amount_difference is None
@@ -204,6 +204,22 @@ def test_reconciliation_saves_utr_date_and_difference_and_handles_duplicates(
                 and i["amount_difference"] is None
                 for i in items
             )
+
+            # Bulk delete endpoint removes only selected UTRs
+            monkeypatch.setattr(
+                utr_api,
+                "delete_mismatched_utrs_bulk",
+                lambda utrs, s: [u for u in utrs if fake_db.pop(u, None) is not None],
+            )
+            bulk_res = client.post(
+                "/api/v1/mismatched-utrs/bulk-delete",
+                json={"utr_numbers": ["UTR100002", "UTR100003"]},
+            )
+            assert bulk_res.status_code == 200
+            assert bulk_res.json()["data"]["deleted_count"] == 2
+            assert "UTR100002" not in fake_db
+            assert "UTR100003" not in fake_db
+            assert "EXISTING001" in fake_db
     finally:
         app.dependency_overrides.clear()
 

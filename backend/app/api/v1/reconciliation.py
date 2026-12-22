@@ -188,14 +188,12 @@ async def run_reconciliation(
     sess.updated_at = datetime.now(timezone.utc)
     session_store.save_session_result(sess, settings)
 
-    # Persist AMOUNT_MISMATCH and MISSING_* UTR records (utr_number, transaction_date, amount_difference).
-    # MATCHED UTRs are never saved.
+    # Persist ONLY AMOUNT_MISMATCH UTR records (utr_number, transaction_date, amount_difference).
+    # MATCHED, MISSING_IN_EXCEL, MISSING_IN_PDF, and MISSING_RRN are never saved here.
     from app.utils.normalization import format_decimal
 
     persistable_statuses = {
         MatchCategory.AMOUNT_MISMATCH.value,
-        MatchCategory.MISSING_IN_EXCEL.value,
-        MatchCategory.MISSING_IN_PDF.value,
     }
     mismatch_records: list[MismatchedUtrRecord] = []
     for g in engine_result.transactions:

@@ -6,6 +6,8 @@ from app.core.config import Settings, get_settings
 from app.core.exceptions import NotFoundError
 from app.schemas.common import ApiResponse
 from app.schemas.mismatched_utrs import (
+    MismatchedUtrBulkDeleteRequest,
+    MismatchedUtrBulkDeleteResponse,
     MismatchedUtrCountResponse,
     MismatchedUtrDeleteResponse,
     MismatchedUtrItem,
@@ -14,6 +16,7 @@ from app.schemas.mismatched_utrs import (
 from app.services.mismatched_utr_store import (
     count_mismatched_utrs,
     delete_mismatched_utr,
+    delete_mismatched_utrs_bulk,
     list_mismatched_utrs,
 )
 
@@ -43,12 +46,14 @@ async def get_mismatched_utrs(
         )
         for r in records
     ]
+    total_stored = count_mismatched_utrs(settings) if (q and q.strip()) else len(items)
     return ApiResponse(
         success=True,
         message=f"Returned {len(items)} mismatched UTR number(s).",
         data=MismatchedUtrListResponse(
             items=items,
             total=len(items),
+            total_stored=total_stored,
             search_query=q,
         ),
     )
@@ -68,6 +73,27 @@ async def get_mismatched_utrs_count(
         success=True,
         message=f"Total unique mismatched UTRs: {total}.",
         data=MismatchedUtrCountResponse(count=total),
+    )
+
+
+@router.post(
+    "/bulk-delete",
+    response_model=ApiResponse[MismatchedUtrBulkDeleteResponse],
+    summary="Bulk delete multiple stored mismatched UTR numbers from Neon PostgreSQL",
+)
+async def bulk_remove_mismatched_utrs(
+    payload: MismatchedUtrBulkDeleteRequest,
+    settings: Settings = Depends(get_settings),
+) -> ApiResponse[MismatchedUtrBulkDeleteResponse]:
+    """Delete multiple mismatched UTR numbers from Neon PostgreSQL in one transaction."""
+    deleted = delete_mismatched_utrs_bulk(payload.utr_numbers, settings)
+    return ApiResponse(
+        success=True,
+        message=f"Deleted {len(deleted)} mismatched UTR(s) from Neon PostgreSQL.",
+        data=MismatchedUtrBulkDeleteResponse(
+            deleted_utrs=deleted,
+            deleted_count=len(deleted),
+        ),
     )
 
 

@@ -287,6 +287,7 @@ export interface MismatchedUtrItem {
 export interface MismatchedUtrListResponse {
   items: MismatchedUtrItem[];
   total: number;
+  total_stored?: number | null;
   search_query?: string | null;
 }
 
@@ -297,6 +298,11 @@ export interface MismatchedUtrCountResponse {
 export interface MismatchedUtrDeleteResponse {
   utr_number: string;
   deleted: boolean;
+}
+
+export interface MismatchedUtrBulkDeleteResponse {
+  deleted_utrs: string[];
+  deleted_count: number;
 }
 
 export interface MismatchedUtrPersistenceStatus {

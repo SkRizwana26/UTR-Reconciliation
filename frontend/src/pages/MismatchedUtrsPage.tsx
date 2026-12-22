@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   Database,
@@ -13,9 +13,9 @@ import { EmptyState } from '@/components/common/EmptyState';
 import { ConfirmDialog } from '@/components/common/ConfirmDialog';
 import { useToast } from '@/context/ToastContext';
 import {
+  bulkDeleteMismatchedUtrs,
   deleteMismatchedUtr,
   fetchMismatchedUtrs,
-  fetchMismatchedUtrsCount,
 } from '@/services/reconciliationApi';
 import { extractApiErrorMessage } from '@/services/apiClient';
 import type { MismatchedUtrItem } from '@/types/api';
@@ -45,25 +45,38 @@ export function MismatchedUtrsPage() {
   const [error, setError] = useState<string | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<string | null>(null);
   const [deleting, setDeleting] = useState(false);
+  const [selectedUtrs, setSelectedUtrs] = useState<Set<string>>(new Set());
+  const [bulkConfirmOpen, setBulkConfirmOpen] = useState(false);
+  const [bulkDeleting, setBulkDeleting] = useState(false);
+  const activeControllerRef = useRef<AbortController | null>(null);
+  const selectAllRef = useRef<HTMLInputElement | null>(null);
 
   const loadData = useCallback(
-    async (query: string, signal?: AbortSignal) => {
+    async (query: string) => {
+      activeControllerRef.current?.abort();
+      const controller = new AbortController();
+      activeControllerRef.current = controller;
       setLoading(true);
       setError(null);
       try {
-        const [listRes, countRes] = await Promise.all([
-          fetchMismatchedUtrs(query, signal),
-          fetchMismatchedUtrsCount(signal),
-        ]);
-        setItems(listRes.data?.items ?? []);
-        setTotalCount(countRes.data?.count ?? listRes.data?.total ?? 0);
+        const listRes = await fetchMismatchedUtrs(query, controller.signal);
+        if (controller.signal.aborted) return;
+        const nextItems = listRes.data?.items ?? [];
+        setItems(nextItems);
+        setTotalCount(listRes.data?.total_stored ?? listRes.data?.total ?? 0);
+        const visibleSet = new Set(nextItems.map((i) => i.utr_number));
+        setSelectedUtrs((prev) => {
+          const filtered = new Set([...prev].filter((u) => visibleSet.has(u)));
+          return filtered.size === prev.size ? prev : filtered;
+        });
       } catch (err) {
-        if (signal?.aborted) return;
+        if (controller.signal.aborted) return;
         setItems([]);
         setTotalCount(null);
+        setSelectedUtrs(new Set());
         setError(extractApiErrorMessage(err));
       } finally {
-        if (!signal?.aborted) {
+        if (!controller.signal.aborted) {
           setLoading(false);
         }
       }
@@ -72,15 +85,41 @@ export function MismatchedUtrsPage() {
   );
 
   useEffect(() => {
-    const controller = new AbortController();
     const timer = window.setTimeout(() => {
-      void loadData(search, controller.signal);
+      void loadData(search);
     }, 200);
     return () => {
       window.clearTimeout(timer);
-      controller.abort();
+      activeControllerRef.current?.abort();
     };
   }, [loadData, search]);
+
+  const displayedUtrs = useMemo(() => items.map((i) => i.utr_number), [items]);
+  const allSelected = displayedUtrs.length > 0 && displayedUtrs.every((u) => selectedUtrs.has(u));
+  const someSelected = displayedUtrs.some((u) => selectedUtrs.has(u)) && !allSelected;
+
+  useEffect(() => {
+    if (selectAllRef.current) {
+      selectAllRef.current.indeterminate = someSelected;
+    }
+  }, [someSelected]);
+
+  const toggleSelectAll = () => {
+    if (allSelected) {
+      setSelectedUtrs(new Set());
+    } else {
+      setSelectedUtrs(new Set(displayedUtrs));
+    }
+  };
+
+  const toggleRow = (utr: string) => {
+    setSelectedUtrs((prev) => {
+      const next = new Set(prev);
+      if (next.has(utr)) next.delete(utr);
+      else next.add(utr);
+      return next;
+    });
+  };
 
   const handleConfirmDelete = async () => {
     if (!deleteTarget) return;
@@ -105,21 +144,66 @@ export function MismatchedUtrsPage() {
     }
   };
 
+  const handleConfirmBulkDelete = async () => {
+    const targets = Array.from(selectedUtrs);
+    if (targets.length === 0) return;
+    setBulkDeleting(true);
+    try {
+      const res = await bulkDeleteMismatchedUtrs(targets);
+      const count = res.data?.deleted_count ?? targets.length;
+      notify({
+        type: 'success',
+        title: 'UTRs deleted',
+        message: `Removed ${count} mismatched UTR record(s) from Neon PostgreSQL.`,
+      });
+      setBulkConfirmOpen(false);
+      setSelectedUtrs(new Set());
+      await loadData(search);
+    } catch (err) {
+      notify({
+        type: 'error',
+        title: 'Bulk delete failed',
+        message: extractApiErrorMessage(err),
+      });
+    } finally {
+      setBulkDeleting(false);
+    }
+  };
+
+  const isConfigError = Boolean(
+    error && (error.includes('not configured') || error.includes('DATABASE_URL'))
+  );
+
   return (
     <div className="space-y-6">
       <PageHeader
         title="Permanent Mismatch UTRs"
-        description="UTR numbers with AMOUNT MISMATCH or MISSING status stored permanently in Neon PostgreSQL. Zero transaction amounts or financial details are stored."
+        description="UTR numbers with AMOUNT MISMATCH status stored permanently in Neon PostgreSQL. Missing-status and matched UTRs are excluded."
         actions={
-          <Button
-            variant="secondary"
-            size="sm"
-            onClick={() => void loadData(search)}
-            disabled={loading}
-          >
-            <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} />
-            Refresh
-          </Button>
+          <div className="flex items-center gap-2">
+            {selectedUtrs.size > 0 && (
+              <Button
+                variant="danger"
+                size="sm"
+                onClick={() => setBulkConfirmOpen(true)}
+                disabled={loading || bulkDeleting}
+              >
+                <Trash2 className="h-4 w-4" />
+                Delete Selected ({selectedUtrs.size})
+              </Button>
+            )}
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={() => {
+                if (!loading) void loadData(search);
+              }}
+              disabled={loading}
+            >
+              <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} />
+              Refresh
+            </Button>
+          </div>
         }
       />
 
@@ -192,8 +276,14 @@ export function MismatchedUtrsPage() {
             </div>
           ) : error ? (
             <div className="px-6 py-10 text-center text-sm text-slate-500">
-              Configure <code className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-xs">DATABASE_URL</code> in{' '}
-              <code className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-xs">backend/.env</code> and click Refresh.
+              {isConfigError ? (
+                <>
+                  Configure <code className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-xs">DATABASE_URL</code> in{' '}
+                  <code className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-xs">backend/.env</code> and click Refresh.
+                </>
+              ) : (
+                <>Could not load mismatched UTRs from Neon PostgreSQL. Please click Refresh to retry.</>
+              )}
             </div>
           ) : items.length === 0 ? (
             <div className="p-6">
@@ -216,6 +306,16 @@ export function MismatchedUtrsPage() {
               <table className="min-w-full divide-y divide-slate-200 text-left text-sm">
                 <thead className="bg-slate-50 text-xs font-semibold uppercase tracking-wide text-slate-600">
                   <tr>
+                    <th scope="col" className="w-12 px-4 py-3">
+                      <input
+                        ref={selectAllRef}
+                        type="checkbox"
+                        checked={allSelected}
+                        onChange={toggleSelectAll}
+                        aria-label="Select all mismatched UTRs"
+                        className="h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500"
+                      />
+                    </th>
                     <th scope="col" className="px-6 py-3">
                       UTR Number
                     </th>
@@ -249,6 +349,15 @@ export function MismatchedUtrsPage() {
 
                     return (
                       <tr key={item.utr_number} className="hover:bg-slate-50">
+                        <td className="px-4 py-3">
+                          <input
+                            type="checkbox"
+                            checked={selectedUtrs.has(item.utr_number)}
+                            onChange={() => toggleRow(item.utr_number)}
+                            aria-label={`Select ${item.utr_number}`}
+                            className="h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500"
+                          />
+                        </td>
                         <td className="whitespace-nowrap px-6 py-3 font-mono font-medium text-navy-900">
                           {item.utr_number}
                         </td>
@@ -297,6 +406,17 @@ export function MismatchedUtrsPage() {
         loading={deleting}
         onCancel={() => setDeleteTarget(null)}
         onConfirm={() => void handleConfirmDelete()}
+      />
+
+      <ConfirmDialog
+        open={bulkConfirmOpen}
+        title={`Delete ${selectedUtrs.size} selected UTR${selectedUtrs.size === 1 ? '' : 's'}?`}
+        description={`Are you sure you want to permanently remove ${selectedUtrs.size} selected mismatched UTR record${selectedUtrs.size === 1 ? '' : 's'} from Neon PostgreSQL?`}
+        confirmLabel={`Delete Selected (${selectedUtrs.size})`}
+        destructive
+        loading={bulkDeleting}
+        onCancel={() => setBulkConfirmOpen(false)}
+        onConfirm={() => void handleConfirmBulkDelete()}
       />
     </div>
   );

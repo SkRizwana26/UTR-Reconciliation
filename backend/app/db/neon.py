@@ -29,6 +29,7 @@ load_dotenv(Path(__file__).resolve().parents[2] / ".env", override=False)
 MIGRATION_STATEMENTS: tuple[str, ...] = (
     "ALTER TABLE mismatched_utrs ADD COLUMN IF NOT EXISTS transaction_date TEXT;",
     "ALTER TABLE mismatched_utrs ADD COLUMN IF NOT EXISTS amount_difference TEXT;",
+    "ALTER TABLE mismatched_utrs ADD COLUMN IF NOT EXISTS status TEXT;",
 )
 
 
@@ -44,6 +45,7 @@ class MismatchedUtr(Base):
     utr_number: Mapped[str] = mapped_column(Text, primary_key=True)
     transaction_date: Mapped[str | None] = mapped_column(Text, nullable=True)
     amount_difference: Mapped[str | None] = mapped_column(Text, nullable=True)
+    status: Mapped[str | None] = mapped_column(Text, nullable=True)
 
 
 class EphemeralSessionRow(Base):

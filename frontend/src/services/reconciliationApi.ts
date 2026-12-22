@@ -6,6 +6,7 @@ import type {
   FileCategory,
   FileValidationResult,
   HealthData,
+  MismatchedUtrBulkDeleteResponse,
   MismatchedUtrCountResponse,
   MismatchedUtrDeleteResponse,
   MismatchedUtrListResponse,
@@ -293,6 +294,16 @@ export async function deleteMismatchedUtr(
 ): Promise<ApiResponse<MismatchedUtrDeleteResponse>> {
   const { data } = await apiClient.delete<ApiResponse<MismatchedUtrDeleteResponse>>(
     `/mismatched-utrs/${encodeURIComponent(utrNumber)}`
+  );
+  return data;
+}
+
+export async function bulkDeleteMismatchedUtrs(
+  utrNumbers: string[]
+): Promise<ApiResponse<MismatchedUtrBulkDeleteResponse>> {
+  const { data } = await apiClient.post<ApiResponse<MismatchedUtrBulkDeleteResponse>>(
+    '/mismatched-utrs/bulk-delete',
+    { utr_numbers: utrNumbers }
   );
   return data;
 }
