@@ -144,7 +144,7 @@ def test_full_api_workflow_and_temp_cleanup():
     assert run_summary["partial_payment_match_count"] == 1
     assert run_summary["total_excel_amount"] == "8500.30"
     assert run_summary["total_pdf_amount"] == "8800.30"
-    assert run_summary["net_variance"] == "300.00"
+    assert run_summary["net_variance"] == "50.00"
     assert not temp_dir.exists()  # Source temp files wiped immediately
 
     # 7. Session detail & summary endpoints
@@ -154,7 +154,7 @@ def test_full_api_workflow_and_temp_cleanup():
 
     sum_resp = client.get(f"/api/v1/reconciliation/{session_id}/summary")
     assert sum_resp.status_code == 200
-    assert sum_resp.json()["data"]["net_variance"] == "300.00"
+    assert sum_resp.json()["data"]["net_variance"] == "50.00"
 
     # 8. Transactions filtering, search, pagination
     all_tx = client.get(f"/api/v1/reconciliation/{session_id}/transactions?limit=2&offset=0")

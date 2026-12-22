@@ -24,6 +24,7 @@ class MatchCategory(str, Enum):
     AMOUNT_MISMATCH = "AMOUNT_MISMATCH"
     MISSING_IN_EXCEL = "MISSING_IN_EXCEL"
     MISSING_IN_PDF = "MISSING_IN_PDF"
+    MISSING_RRN = "MISSING_RRN"
 
 
 class SourceMappingInput(BaseModel):
@@ -186,6 +187,7 @@ class ReconciliationSummary(BaseModel):
     amount_mismatch_count: int
     missing_in_excel_count: int
     missing_in_pdf_count: int
+    missing_rrn_count: int = 0
     duplicate_utr_excel_count: int
     duplicate_utr_pdf_count: int
     duplicate_extra_excel_rows: int

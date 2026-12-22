@@ -104,6 +104,7 @@ class ReconciliationSummaryMetrics:
     amount_mismatch_count: int
     missing_in_excel_count: int
     missing_in_pdf_count: int
+    missing_rrn_count: int
     duplicate_utr_excel_count: int
     duplicate_utr_pdf_count: int
     duplicate_extra_excel_rows: int
@@ -292,12 +293,14 @@ def reconcile_normalized_rows(
     mismatch_count = 0
     missing_excel_count = 0
     missing_pdf_count = 0
+    missing_rrn_count = 0
     dup_utr_excel_count = 0
     dup_utr_pdf_count = 0
     dup_extra_excel_rows = 0
     dup_extra_pdf_rows = 0
     partial_payment_match_count = 0
     manual_review_count = 0
+    matched_utr_net_variance = Decimal("0")
 
     total_excel_amount = _sum_decimals(excel_valid)
     total_pdf_amount = _sum_decimals(pdf_valid)
@@ -360,6 +363,7 @@ def reconcile_normalized_rows(
             assert ex_sum is not None and pd_sum is not None
             diff = pd_sum - ex_sum
             abs_diff = abs(diff)
+            matched_utr_net_variance += diff
 
             if has_dup:
                 needs_review = True
@@ -470,9 +474,43 @@ def reconcile_normalized_rows(
             )
         )
 
+    # Retain valid-amount/valid-date rows with empty/missing RRN without merging or matching
+    for invalid_row in pdf_invalid + excel_invalid:
+        if invalid_row.raw_utr.strip():
+            continue
+        if invalid_row.amount is None or not (invalid_row.date and invalid_row.date.strip()):
+            continue
+        missing_rrn_count += 1
+        manual_review_count += 1
+        is_pdf = invalid_row.source == "pdf"
+        page_label = f"page {invalid_row.page_number}" if invalid_row.page_number else "unknown page"
+        src_label = invalid_row.source_filename or ("Bank PDF" if is_pdf else "Excel")
+        results.append(
+            ReconciledTransactionGroup(
+                utr_number="",
+                status="MISSING_RRN",
+                excel_amount=None if is_pdf else invalid_row.amount,
+                pdf_amount=invalid_row.amount if is_pdf else None,
+                difference=None,
+                absolute_difference=None,
+                excel_count=0 if is_pdf else 1,
+                pdf_count=1 if is_pdf else 0,
+                is_duplicate_in_excel=False,
+                is_duplicate_in_pdf=False,
+                is_aggregated=False,
+                is_partial_payment=False,
+                needs_manual_review=True,
+                notes=[
+                    f"Missing RRN in {src_label} ({page_label}): retained with valid date and amount without matching."
+                ],
+                excel_transactions=[] if is_pdf else [invalid_row],
+                pdf_transactions=[invalid_row] if is_pdf else [],
+            )
+        )
+
     total_groups = len(all_utrs)
     match_rate = round((matched_count / total_groups) * 100.0, 2) if total_groups else 0.0
-    net_variance = total_pdf_amount - total_excel_amount
+    net_variance = matched_utr_net_variance
     elapsed_ms = round((time.perf_counter() - start) * 1000.0, 2)
 
     summary = ReconciliationSummaryMetrics(
@@ -482,11 +520,12 @@ def reconcile_normalized_rows(
         invalid_pdf_records=len(pdf_invalid),
         unique_excel_utr_count=len(excel_by_utr),
         unique_pdf_utr_count=len(pdf_by_utr),
-        total_reconciled_groups=total_groups,
+        total_reconciled_groups=len(results),
         matched_count=matched_count,
         amount_mismatch_count=mismatch_count,
         missing_in_excel_count=missing_excel_count,
         missing_in_pdf_count=missing_pdf_count,
+        missing_rrn_count=missing_rrn_count,
         duplicate_utr_excel_count=dup_utr_excel_count,
         duplicate_utr_pdf_count=dup_utr_pdf_count,
         duplicate_extra_excel_rows=dup_extra_excel_rows,

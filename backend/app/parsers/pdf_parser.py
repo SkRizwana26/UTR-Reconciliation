@@ -17,6 +17,7 @@ from app.parsers.excel_parser import DetectedColumnInfo, _build_column_metadata
 from app.parsers.ocr_engine import run_ocr_on_image
 from app.utils.normalization import (
     AMOUNT_COLUMN_ALIASES,
+    DATE_COLUMN_ALIASES,
     UTR_COLUMN_ALIASES,
     deduplicate_headers,
     detect_amount_column,
@@ -25,6 +26,7 @@ from app.utils.normalization import (
     detect_utr_column,
     normalize_amount,
     normalize_header_key,
+    normalize_utr,
 )
 
 # Minimum non-whitespace characters before a PDF page is considered scanned/image-only
@@ -48,6 +50,9 @@ class PDFPageMetadata:
     method: str  # "digital" | "ocr" | "ocr_unavailable"
     char_count: int
     tables_found: int
+    extracted_count: int = 0
+    valid_rrn_count: int = 0
+    missing_rrn_count: int = 0
     ocr_confidence: float | None = None
     needs_manual_verification: bool = False
     warning: str | None = None
@@ -121,13 +126,20 @@ def _strip_repeated_headers_footers(
 
 def _looks_like_header_row(row: list[str]) -> bool:
     """Heuristic check whether a PDF table row contains header keywords."""
-    known = set(UTR_COLUMN_ALIASES) | set(AMOUNT_COLUMN_ALIASES) | {"date", "narration", "description", "particulars", "debit", "credit"}
+    known = (
+        set(UTR_COLUMN_ALIASES)
+        | set(AMOUNT_COLUMN_ALIASES)
+        | set(DATE_COLUMN_ALIASES)
+        | {"date", "narration", "description", "particulars", "debit", "credit", "payer", "remarks"}
+    )
     hits = 0
     for cell in row:
         norm = normalize_header_key(cell)
         if not norm:
             continue
-        if norm in known or any(alias in norm for alias in UTR_COLUMN_ALIASES + AMOUNT_COLUMN_ALIASES):
+        if norm in known or any(
+            alias in norm for alias in UTR_COLUMN_ALIASES + AMOUNT_COLUMN_ALIASES + DATE_COLUMN_ALIASES
+        ):
             hits += 1
     return hits >= 2
 
@@ -204,6 +216,243 @@ def _extract_tables_with_pdfplumber(
                     for h, v in zip(primary_headers, padded):
                         record[h] = v
                     merged_rows.append(record)
+
+    return primary_headers or [], merged_rows, tables_per_page
+
+
+_SUMMARY_ROW_RE = re.compile(
+    r"^(?:grand\s+total|sub\s*total|page\s+total|total)\b",
+    re.IGNORECASE,
+)
+
+
+def _group_words_into_visual_lines(
+    words: list[tuple[Any, ...]],
+    y_tolerance: float = 3.5,
+) -> list[list[tuple[float, float, float, float, str]]]:
+    """Group PyMuPDF word tuples into horizontal visual lines sorted top-to-bottom, left-to-right."""
+    if not words:
+        return []
+    sorted_words = sorted(words, key=lambda w: ((w[1] + w[3]) / 2.0, w[0]))
+    lines: list[list[tuple[float, float, float, float, str]]] = []
+    current_line: list[tuple[float, float, float, float, str]] = []
+    current_y: float | None = None
+
+    for w in sorted_words:
+        x0, y0, x1, y1, text = float(w[0]), float(w[1]), float(w[2]), float(w[3]), str(w[4]).strip()
+        if not text:
+            continue
+        y_mid = (y0 + y1) / 2.0
+        if current_y is None or abs(y_mid - current_y) <= y_tolerance:
+            current_line.append((x0, y0, x1, y1, text))
+            if current_y is None:
+                current_y = y_mid
+            else:
+                current_y = sum((item[1] + item[3]) / 2.0 for item in current_line) / len(current_line)
+        else:
+            lines.append(sorted(current_line, key=lambda item: item[0]))
+            current_line = [(x0, y0, x1, y1, text)]
+            current_y = y_mid
+
+    if current_line:
+        lines.append(sorted(current_line, key=lambda item: item[0]))
+    return lines
+
+
+def _merge_line_spans(
+    line_words: list[tuple[float, float, float, float, str]],
+    max_gap: float = 9.5,
+    column_starts: list[float] | None = None,
+) -> list[tuple[float, float, str]]:
+    """Merge horizontally adjacent words in a visual line into cell spans."""
+    if not line_words:
+        return []
+    spans: list[tuple[float, float, str]] = []
+    sx0, _, sx1, _, text = line_words[0]
+    parts = [text]
+
+    def _col_bucket(x: float) -> int:
+        if not column_starts:
+            return 0
+        bucket = 0
+        for idx, start_x in enumerate(column_starts):
+            if x >= start_x - 4.0:
+                bucket = idx
+        return bucket
+
+    cur_bucket = _col_bucket(sx0)
+    for wx0, _, wx1, _, wtext in line_words[1:]:
+        next_bucket = _col_bucket(wx0)
+        same_col = (not column_starts) or (next_bucket == cur_bucket)
+        if wx0 - sx1 <= max_gap and same_col:
+            parts.append(wtext)
+            sx1 = max(sx1, wx1)
+        else:
+            spans.append((sx0, sx1, " ".join(parts)))
+            sx0, sx1 = wx0, wx1
+            parts = [wtext]
+            cur_bucket = next_bucket
+
+    spans.append((sx0, sx1, " ".join(parts)))
+    return spans
+
+
+def _assign_span_to_column(
+    sx0: float,
+    sx1: float,
+    header_intervals: list[tuple[float, float]],
+) -> int:
+    """Assign a horizontal data span to the best-matching header column interval."""
+    s_center = (sx0 + sx1) / 2.0
+    best_idx = 0
+    best_score: tuple[float, float] | None = None
+
+    for idx, (hx0, hx1) in enumerate(header_intervals):
+        # Interval gap distance (0.0 if [sx0, sx1] overlaps [hx0, hx1])
+        if sx1 < hx0:
+            gap = hx0 - sx1
+        elif sx0 > hx1:
+            gap = sx0 - hx1
+        else:
+            gap = 0.0
+        h_center = (hx0 + hx1) / 2.0
+        score = (gap, abs(s_center - h_center))
+        if best_score is None or score < best_score:
+            best_score = score
+            best_idx = idx
+    return best_idx
+
+
+def _is_date_cell(value: str) -> bool:
+    """Return True when a cell value looks like a transaction date."""
+    stripped = value.strip()
+    if not stripped:
+        return False
+    return bool(_DATE_TOKEN_RE.search(stripped))
+
+
+def _extract_tables_with_pymupdf_coords(
+    file_path: Path,
+    ignored_lines: set[str] | None = None,
+) -> tuple[list[str], list[dict[str, Any]], dict[int, int]]:
+    """Extract multi-page digital PDF tables using word coordinates and header column geometry.
+
+    Handles zebra-striped/borderless tables, repeated page headers, wrapped multi-line cells,
+    and empty RRN/UTR cells without discarding valid transaction rows.
+    """
+    primary_headers: list[str] | None = None
+    header_intervals: list[tuple[float, float]] = []
+    date_col_idx: int | None = None
+    amount_col_idx: int | None = None
+    merged_rows: list[dict[str, Any]] = []
+    tables_per_page: dict[int, int] = {}
+    row_counter = 0
+
+    doc = pymupdf.open(file_path)
+    try:
+        for page_idx, page in enumerate(doc, start=1):
+            words = page.get_text("words") or []
+            visual_lines = _group_words_into_visual_lines(words)
+            page_table_found = False
+            current_row: dict[str, Any] | None = None
+            in_table_body = primary_headers is not None
+
+            # Check if this page has a header row; if so, start body after that header row
+            header_line_idx: int | None = None
+            for line_idx, line_words in enumerate(visual_lines):
+                spans = _merge_line_spans(line_words, max_gap=10.5)
+                if len(spans) < 3:
+                    continue
+                candidate_texts = [sp[2] for sp in spans]
+                if _looks_like_header_row(candidate_texts):
+                    if primary_headers is None:
+                        primary_headers = deduplicate_headers(candidate_texts)
+                        header_intervals = [(sp[0], sp[1]) for sp in spans]
+                        det_date = detect_date_column(primary_headers)
+                        det_amt = detect_amount_column(primary_headers)
+                        date_col_idx = primary_headers.index(det_date) if det_date in primary_headers else None
+                        amount_col_idx = primary_headers.index(det_amt) if det_amt in primary_headers else None
+                        header_line_idx = line_idx
+                        in_table_body = True
+                        page_table_found = True
+                        break
+                    else:
+                        cand_norm = [normalize_header_key(h) for h in deduplicate_headers(candidate_texts)]
+                        prim_norm = [normalize_header_key(h) for h in primary_headers]
+                        if cand_norm == prim_norm:
+                            header_intervals = [(sp[0], sp[1]) for sp in spans]
+                            header_line_idx = line_idx
+                            in_table_body = True
+                            page_table_found = True
+                            break
+
+            if not in_table_body or not primary_headers:
+                tables_per_page[page_idx] = 0
+                continue
+
+            tables_per_page[page_idx] = 1 if page_table_found else 1
+            start_idx = (header_line_idx + 1) if header_line_idx is not None else 0
+
+            col_starts = [hx0 for hx0, _ in header_intervals] if header_intervals else None
+            for line_words in visual_lines[start_idx:]:
+                raw_line_text = " ".join(w[4] for w in line_words).strip()
+                if ignored_lines and raw_line_text in ignored_lines:
+                    continue
+                spans = _merge_line_spans(line_words, max_gap=6.0, column_starts=col_starts)
+                if not spans:
+                    continue
+
+                # Skip repeated headers if encountered mid-page
+                if len(spans) >= 3 and _looks_like_header_row([sp[2] for sp in spans]):
+                    continue
+
+                row_cells = [""] * len(primary_headers)
+                for sx0, sx1, stext in spans:
+                    col_idx = _assign_span_to_column(sx0, sx1, header_intervals)
+                    row_cells[col_idx] = f"{row_cells[col_idx]} {stext}".strip() if row_cells[col_idx] else stext
+
+                if not any(row_cells):
+                    continue
+
+                date_val = row_cells[date_col_idx] if date_col_idx is not None else ""
+                amt_val = row_cells[amount_col_idx] if amount_col_idx is not None else ""
+                first_non_empty = next((c for c in row_cells if c), "")
+
+                # Skip TOTAL / SUBTOTAL / PAGE TOTAL summary lines that lack a transaction date
+                if not _is_date_cell(date_val) and _SUMMARY_ROW_RE.match(first_non_empty):
+                    continue
+
+                starts_new_row = False
+                if date_col_idx is not None:
+                    starts_new_row = _is_date_cell(date_val)
+                elif amount_col_idx is not None and amt_val:
+                    starts_new_row = normalize_amount(amt_val).valid
+
+                if starts_new_row:
+                    row_counter += 1
+                    record: dict[str, Any] = {
+                        "_row_number": row_counter,
+                        "_page_number": page_idx,
+                        "_source": "pdf_coord_table",
+                    }
+                    for h, v in zip(primary_headers, row_cells):
+                        record[h] = v
+                    merged_rows.append(record)
+                    current_row = record
+                elif current_row is not None:
+                    # Append wrapped multi-line continuation text (e.g. wrapped PAYER or REMARKS)
+                    for h, v in zip(primary_headers, row_cells):
+                        if not v:
+                            continue
+                        prev = str(current_row.get(h, "") or "")
+                        if not prev:
+                            current_row[h] = v
+                        elif prev.endswith("-"):
+                            current_row[h] = f"{prev}{v}"
+                        else:
+                            current_row[h] = f"{prev} {v}"
+    finally:
+        doc.close()
 
     return primary_headers or [], merged_rows, tables_per_page
 
@@ -367,13 +616,61 @@ class BankPDFParser(BaseDocumentParser):
         # Attempt structured table extraction on digital PDFs when OCR wasn't forced
         table_headers: list[str] = []
         table_rows: list[dict[str, Any]] = []
+        extraction_via_coords = False
         if not use_ocr and any(m.method == "digital" for m in pages_meta):
+            coord_headers: list[str] = []
+            coord_rows: list[dict[str, Any]] = []
+            coord_tables_per_page: dict[int, int] = {}
+            plumber_headers: list[str] = []
+            plumber_rows: list[dict[str, Any]] = []
+            plumber_tables_per_page: dict[int, int] = {}
+
             try:
-                table_headers, table_rows, tables_per_page = _extract_tables_with_pdfplumber(file_path)
-                for pm in pages_meta:
-                    pm.tables_found = tables_per_page.get(pm.page_number, 0)
+                coord_headers, coord_rows, coord_tables_per_page = _extract_tables_with_pymupdf_coords(
+                    file_path,
+                    ignored_lines=set(removed_hf),
+                )
+            except Exception as exc:
+                warnings.append(f"coordinate PDF table extraction warning: {exc.__class__.__name__}")
+
+            try:
+                plumber_headers, plumber_rows, plumber_tables_per_page = _extract_tables_with_pdfplumber(file_path)
             except Exception as exc:
                 warnings.append(f"pdfplumber table extraction warning: {exc.__class__.__name__}")
+
+            coord_valid = bool(
+                coord_headers
+                and coord_rows
+                and (detect_utr_column(coord_headers) is not None or detect_amount_column(coord_headers) is not None)
+            )
+            plumber_valid = bool(
+                plumber_headers
+                and plumber_rows
+                and (detect_utr_column(plumber_headers) is not None or detect_amount_column(plumber_headers) is not None)
+            )
+
+            if plumber_valid and (not coord_valid or len(plumber_rows) >= len(coord_rows)):
+                table_headers = plumber_headers
+                table_rows = plumber_rows
+                for pm in pages_meta:
+                    pm.tables_found = plumber_tables_per_page.get(pm.page_number, 0)
+            elif coord_valid:
+                table_headers = coord_headers
+                table_rows = coord_rows
+                extraction_via_coords = True
+                for pm in pages_meta:
+                    pm.tables_found = coord_tables_per_page.get(pm.page_number, 0)
+            elif plumber_headers and plumber_rows:
+                table_headers = plumber_headers
+                table_rows = plumber_rows
+                for pm in pages_meta:
+                    pm.tables_found = plumber_tables_per_page.get(pm.page_number, 0)
+            elif coord_headers and coord_rows:
+                table_headers = coord_headers
+                table_rows = coord_rows
+                extraction_via_coords = True
+                for pm in pages_meta:
+                    pm.tables_found = coord_tables_per_page.get(pm.page_number, 0)
 
         requires_manual_mapping = False
         final_headers: list[str]
@@ -411,12 +708,41 @@ class BankPDFParser(BaseDocumentParser):
         if final_headers and (suggested_utr is None or suggested_amount is None):
             requires_manual_mapping = True
 
+        # Compute page-wise extraction diagnostics (extracted, valid RRN, missing RRN)
+        page_rows_map: dict[int, list[dict[str, Any]]] = {}
+        for r in final_rows:
+            pno = int(r.get("_page_number") or 1)
+            page_rows_map.setdefault(pno, []).append(r)
+
+        for pm in pages_meta:
+            p_rows = page_rows_map.get(pm.page_number, [])
+            pm.extracted_count = len(p_rows)
+            if suggested_utr and p_rows:
+                valid_cnt = 0
+                missing_cnt = 0
+                for r in p_rows:
+                    raw_utr = str(r.get(suggested_utr, "") or "").strip()
+                    if not raw_utr:
+                        missing_cnt += 1
+                    else:
+                        norm_u = normalize_utr(raw_utr)
+                        if norm_u.valid:
+                            valid_cnt += 1
+                pm.valid_rrn_count = valid_cnt
+                pm.missing_rrn_count = missing_cnt
+                if missing_cnt > 0:
+                    msg = f"Page {pm.page_number}: {missing_cnt} transaction(s) have empty/missing RRN (flagged as Missing RRN)."
+                    warnings.append(msg)
+                    pm.warning = f"{pm.warning}; {msg}" if pm.warning else msg
+
         digital_count = sum(1 for pm in pages_meta if pm.method == "digital")
         ocr_count = sum(1 for pm in pages_meta if pm.method == "ocr")
         if digital_count and ocr_count:
             method = "hybrid"
         elif ocr_count:
             method = "pymupdf+ocr"
+        elif final_rows and extraction_via_coords:
+            method = "pymupdf+coords"
         elif final_rows:
             method = "pymupdf+pdfplumber"
         else:

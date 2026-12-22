@@ -41,3 +41,5 @@ temp_uploads/
 Thumbs.db
 *.log
 npm-debug.log*
+.vercel
+.env*

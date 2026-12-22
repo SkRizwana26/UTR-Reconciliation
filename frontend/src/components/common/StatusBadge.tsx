@@ -9,6 +9,7 @@ const MATCH_STATUS_CONFIG: Record<
   AMOUNT_MISMATCH: { label: 'Amount Mismatch', variant: 'danger' },
   MISSING_IN_EXCEL: { label: 'Missing in Excel', variant: 'warning' },
   MISSING_IN_PDF: { label: 'Missing in PDF', variant: 'warning' },
+  MISSING_RRN: { label: 'Missing RRN', variant: 'warning' },
 };
 
 export function MatchStatusBadge({ status }: { status: MatchCategory }) {

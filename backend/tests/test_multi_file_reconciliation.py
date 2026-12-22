@@ -204,7 +204,7 @@ def test_consolidated_3_ledger_4_bank_cross_file_matching_duplicates_and_traceab
     assert s["partial_payment_match_count"] == 1  # SPLIT99 across ledger_jan.csv + ledger_feb.xlsx
     assert s["total_excel_amount"] == "2050.10"
     assert s["total_pdf_amount"] == "2025.50"
-    assert s["net_variance"] == "-24.60"
+    assert s["net_variance"] == "25.50"
 
     # Verify source_filename traceability & date diff note
     txs = client.get(f"/api/v1/reconciliation/{sid}/transactions?limit=50").json()["data"]["items"]

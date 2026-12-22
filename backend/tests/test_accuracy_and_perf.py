@@ -98,7 +98,11 @@ def test_financial_accuracy_matrix_a_through_j():
     assert s.amount_mismatch_count == sum(1 for g in result.transactions if g.status == "AMOUNT_MISMATCH")
     assert s.missing_in_excel_count == sum(1 for g in result.transactions if g.status == "MISSING_IN_EXCEL")
     assert s.missing_in_pdf_count == sum(1 for g in result.transactions if g.status == "MISSING_IN_PDF")
-    assert s.net_variance == s.total_pdf_amount - s.total_excel_amount
+    assert s.net_variance == sum(
+        (g.difference or Decimal("0"))
+        for g in result.transactions
+        if g.status in {"MATCHED", "AMOUNT_MISMATCH"}
+    )
 
 
 def test_six_sheet_xlsx_and_multipage_pdf_reports_and_auth_check():

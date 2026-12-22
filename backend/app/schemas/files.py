@@ -96,6 +96,9 @@ class PDFPageDiagnostics(BaseModel):
     method: str  # digital | ocr | ocr_unavailable
     char_count: int
     tables_found: int
+    extracted_count: int = 0
+    valid_rrn_count: int = 0
+    missing_rrn_count: int = 0
     ocr_confidence: float | None = None
     needs_manual_verification: bool = False
     warning: str | None = None

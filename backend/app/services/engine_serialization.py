@@ -69,6 +69,7 @@ def deserialize_engine_result(payload: str) -> ReconciliationEngineResult:
         amount_mismatch_count=int(s["amount_mismatch_count"]),
         missing_in_excel_count=int(s["missing_in_excel_count"]),
         missing_in_pdf_count=int(s["missing_in_pdf_count"]),
+        missing_rrn_count=int(s.get("missing_rrn_count", 0)),
         duplicate_utr_excel_count=int(s["duplicate_utr_excel_count"]),
         duplicate_utr_pdf_count=int(s["duplicate_utr_pdf_count"]),
         duplicate_extra_excel_rows=int(s["duplicate_extra_excel_rows"]),

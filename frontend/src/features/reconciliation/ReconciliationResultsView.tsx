@@ -45,6 +45,7 @@ type ResultTab =
   | 'AMOUNT_MISMATCH'
   | 'MISSING_IN_EXCEL'
   | 'MISSING_IN_PDF'
+  | 'MISSING_RRN'
   | 'DUPLICATES'
   | 'PARTIAL_PAYMENTS';
 
@@ -196,6 +197,7 @@ export function ReconciliationResultsView({
       AMOUNT_MISMATCH: 'discrepancies',
       MISSING_IN_EXCEL: 'missing',
       MISSING_IN_PDF: 'missing',
+      MISSING_RRN: 'discrepancies',
       DUPLICATES: 'duplicates',
       PARTIAL_PAYMENTS: 'all',
     };
@@ -233,6 +235,7 @@ export function ReconciliationResultsView({
     { id: 'AMOUNT_MISMATCH', label: 'Amount Mismatch', count: summary.amount_mismatch_count },
     { id: 'MISSING_IN_EXCEL', label: 'Missing in Excel', count: summary.missing_in_excel_count },
     { id: 'MISSING_IN_PDF', label: 'Missing in PDF', count: summary.missing_in_pdf_count },
+    { id: 'MISSING_RRN', label: 'Missing RRN', count: summary.missing_rrn_count ?? 0 },
     {
       id: 'DUPLICATES',
       label: 'Duplicates',
@@ -301,7 +304,7 @@ export function ReconciliationResultsView({
         <MetricCard
           label="Net Variance"
           value={formatCurrency(summary.net_variance, preferences.currency)}
-          helper={`PDF − Excel (${summary.execution_time_ms.toFixed(1)} ms)`}
+          helper={`Matched UTRs: PDF − Excel (${summary.execution_time_ms.toFixed(1)} ms)`}
           icon={ArrowUpDown}
           tone={Number(summary.net_variance) === 0 ? 'success' : 'danger'}
         />

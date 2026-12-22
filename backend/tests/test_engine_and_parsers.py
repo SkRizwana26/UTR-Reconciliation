@@ -293,7 +293,7 @@ def test_reconciliation_statuses_duplicates_partial_payments_and_decimals():
     assert s.partial_payment_match_count == 1  # UTR001
     assert s.total_excel_amount == Decimal("8500.35")
     assert s.total_pdf_amount == Decimal("9250.60")
-    assert s.net_variance == Decimal("750.25")
+    assert s.net_variance == Decimal("150.50")
     assert s.total_matched_excel_amount == Decimal("6000.10")
     assert s.total_matched_pdf_amount == Decimal("6000.10")
 

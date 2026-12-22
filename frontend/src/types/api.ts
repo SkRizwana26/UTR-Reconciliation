@@ -149,7 +149,8 @@ export type MatchCategory =
   | 'MATCHED'
   | 'AMOUNT_MISMATCH'
   | 'MISSING_IN_EXCEL'
-  | 'MISSING_IN_PDF';
+  | 'MISSING_IN_PDF'
+  | 'MISSING_RRN';
 
 export type ReconciliationStatus =
   | 'created'
@@ -249,6 +250,7 @@ export interface ReconciliationSummary {
   amount_mismatch_count: number;
   missing_in_excel_count: number;
   missing_in_pdf_count: number;
+  missing_rrn_count?: number;
   duplicate_utr_excel_count: number;
   duplicate_utr_pdf_count: number;
   duplicate_extra_excel_rows: number;

@@ -250,6 +250,7 @@ def _build_csv(
         writer.writerow(["Amount Mismatch", s.amount_mismatch_count])
         writer.writerow(["Missing in Excel", s.missing_in_excel_count])
         writer.writerow(["Missing in PDF", s.missing_in_pdf_count])
+        writer.writerow(["Missing RRN", s.missing_rrn_count])
         writer.writerow(["Duplicate UTRs (Excel)", s.duplicate_utr_excel_count])
         writer.writerow(["Duplicate UTRs (PDF)", s.duplicate_utr_pdf_count])
         writer.writerow(["Partial Payment Matches", s.partial_payment_match_count])
@@ -336,6 +337,7 @@ def _build_xlsx(
         ("Amount Mismatch Count", s.amount_mismatch_count),
         ("Missing in Excel Count", s.missing_in_excel_count),
         ("Missing in PDF Count", s.missing_in_pdf_count),
+        ("Missing RRN Count", s.missing_rrn_count),
         ("Duplicate UTRs (Excel)", s.duplicate_utr_excel_count),
         ("Duplicate UTRs (PDF)", s.duplicate_utr_pdf_count),
         ("Partial Payment Matches", s.partial_payment_match_count),
@@ -352,7 +354,7 @@ def _build_xlsx(
         ws_sum.append([label, val])
     _finalize_sheet(ws_sum, header_row=3, currency_cols=())
     # Format financial rows in Summary column B
-    for r_idx in range(23, 29):
+    for r_idx in range(24, 30):
         cell = ws_sum.cell(row=r_idx, column=2)
         if isinstance(cell.value, (int, float)):
             cell.number_format = CURRENCY_FMT
@@ -554,6 +556,7 @@ def _build_pdf(
     missing = [
         g for g in result.transactions if g.status in {"MISSING_IN_EXCEL", "MISSING_IN_PDF"}
     ]
+    missing_rrn = [g for g in result.transactions if g.status == "MISSING_RRN"]
 
     def write_two_col(heading: str, rows: list[tuple[str, str]]) -> None:
         write_line(f"{heading} ({len(rows)})", size=11, bold=True, extra_gap=5)
@@ -607,6 +610,18 @@ def _build_pdf(
             for g in missing
         ],
     )
+
+    if missing_rrn:
+        write_two_col(
+            "Missing RRN",
+            [
+                (
+                    g.notes[0][:34] if g.notes else "(Empty RRN)",
+                    format_decimal(g.pdf_amount if g.pdf_amount is not None else g.excel_amount) or "-",
+                )
+                for g in missing_rrn
+            ],
+        )
 
     # Stamp clean header and footer on every page
     total_pages = doc.page_count

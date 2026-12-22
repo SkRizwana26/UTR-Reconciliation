@@ -64,7 +64,9 @@ AMOUNT_COLUMN_ALIASES: tuple[str, ...] = (
     "amount",
     "credit",
     "txn amount",
+    "txn amt",
     "net amount",
+    "net amt",
     "payout amount",
     "deposit",
 )
@@ -75,6 +77,7 @@ DATE_COLUMN_ALIASES: tuple[str, ...] = (
     "settlement date",
     "posting date",
     "txn date",
+    "txn dt",
     "payment date",
     "date",
 )
@@ -86,6 +89,7 @@ DESCRIPTION_COLUMN_ALIASES: tuple[str, ...] = (
     "remarks",
     "details",
     "narrative",
+    "payer",
 )
 
 
