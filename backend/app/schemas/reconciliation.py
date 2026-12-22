@@ -5,7 +5,7 @@ from decimal import Decimal
 from enum import Enum
 from typing import Any
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from app.schemas.mapping import ReconciliationConfig
 
@@ -49,8 +49,10 @@ class ReconciliationRunRequest(BaseModel):
     """Request payload for /reconciliation/preview and /reconciliation/run."""
 
     session_id: str | None = Field(default=None, min_length=32, max_length=32)
-    excel_file_id: str = Field(..., min_length=32, max_length=32)
-    pdf_file_id: str = Field(..., min_length=32, max_length=32)
+    excel_file_id: str | None = Field(default=None, min_length=32, max_length=32)
+    pdf_file_id: str | None = Field(default=None, min_length=32, max_length=32)
+    excel_file_ids: list[str] = Field(default_factory=list)
+    pdf_file_ids: list[str] = Field(default_factory=list)
     job_name: str | None = Field(default=None, max_length=120)
     excel_mapping: SourceMappingInput = Field(default_factory=SourceMappingInput)
     pdf_mapping: SourceMappingInput = Field(default_factory=SourceMappingInput)
@@ -65,6 +67,44 @@ class ReconciliationRunRequest(BaseModel):
         description="If true, immediately delete temporary uploaded source files after reconciliation finishes.",
     )
     preview_limit: int = Field(default=25, ge=1, le=200)
+
+    @staticmethod
+    def _merge_ids(primary: str | None, extra: list[str]) -> list[str]:
+        seen: set[str] = set()
+        ordered: list[str] = []
+        for raw in ([primary] if primary else []) + list(extra):
+            cleaned = (raw or "").strip()
+            if not cleaned or cleaned in seen:
+                continue
+            if len(cleaned) != 32:
+                raise ValueError(f"Invalid file_id '{cleaned}'; expected 32-character hex ID.")
+            seen.add(cleaned)
+            ordered.append(cleaned)
+        return ordered
+
+    @model_validator(mode="after")
+    def _validate_file_lists(self) -> "ReconciliationRunRequest":
+        ex = self._merge_ids(self.excel_file_id, self.excel_file_ids)
+        pd = self._merge_ids(self.pdf_file_id, self.pdf_file_ids)
+        if not ex:
+            raise ValueError("At least one Ledger (excel) file_id is required.")
+        if not pd:
+            raise ValueError("At least one Bank Statement (pdf) file_id is required.")
+        self.excel_file_ids = ex
+        self.pdf_file_ids = pd
+        if not self.excel_file_id:
+            self.excel_file_id = ex[0]
+        if not self.pdf_file_id:
+            self.pdf_file_id = pd[0]
+        return self
+
+    @property
+    def resolved_excel_file_ids(self) -> list[str]:
+        return self._merge_ids(self.excel_file_id, self.excel_file_ids)
+
+    @property
+    def resolved_pdf_file_ids(self) -> list[str]:
+        return self._merge_ids(self.pdf_file_id, self.pdf_file_ids)
 
 
 class StartReconciliationRequest(BaseModel):
@@ -88,6 +128,7 @@ class SourceTransactionAudit(BaseModel):
     date: str | None = None
     description: str | None = None
     valid: bool
+    source_filename: str | None = None
     warnings: list[str] = Field(default_factory=list)
     errors: list[str] = Field(default_factory=list)
     original_data: dict[str, Any] = Field(default_factory=dict)

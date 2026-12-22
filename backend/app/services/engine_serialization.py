@@ -41,6 +41,7 @@ def _row_from_dict(data: dict[str, Any]) -> NormalizedTransactionRow:
         date=data.get("date"),
         description=data.get("description"),
         valid=bool(data["valid"]),
+        source_filename=data.get("source_filename"),
         warnings=list(data.get("warnings") or []),
         errors=list(data.get("errors") or []),
         original_data=dict(data.get("original_data") or {}),

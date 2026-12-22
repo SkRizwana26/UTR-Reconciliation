@@ -44,6 +44,7 @@ class NormalizedTransactionRow:
     date: str | None
     description: str | None
     valid: bool
+    source_filename: str | None = None
     warnings: list[str] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
     original_data: dict[str, Any] = field(default_factory=dict)
@@ -176,6 +177,8 @@ def normalize_source_rows(
 
         # Retain original row excluding internal underscore keys
         original_clean = {k: v for k, v in row.items() if not k.startswith("_")}
+        raw_source_filename = row.get("_source_filename")
+        source_filename = str(raw_source_filename).strip() if raw_source_filename else None
 
         record = NormalizedTransactionRow(
             source=source,
@@ -188,6 +191,7 @@ def normalize_source_rows(
             date=date_val,
             description=desc_val,
             valid=utr_res.valid and amt_res.valid and amt_res.value is not None,
+            source_filename=source_filename,
             warnings=warnings,
             errors=errors,
             original_data=original_clean,
@@ -244,6 +248,29 @@ def reconcile_transactions(
         description_column=pdf_description_column,
         options=opts,
     )
+
+    return reconcile_normalized_rows(
+        excel_valid=excel_valid,
+        excel_invalid=excel_invalid,
+        pdf_valid=pdf_valid,
+        pdf_invalid=pdf_invalid,
+        options=opts,
+        start_time=start,
+    )
+
+
+def reconcile_normalized_rows(
+    *,
+    excel_valid: list[NormalizedTransactionRow],
+    excel_invalid: list[NormalizedTransactionRow],
+    pdf_valid: list[NormalizedTransactionRow],
+    pdf_invalid: list[NormalizedTransactionRow],
+    options: ReconciliationOptions | None = None,
+    start_time: float | None = None,
+) -> ReconciliationEngineResult:
+    """Reconcile pre-normalized Ledger (Excel) and Bank (PDF) rows across all uploaded files."""
+    start = start_time if start_time is not None else time.perf_counter()
+    opts = options or ReconciliationOptions()
 
     # Index by normalized UTR: O(N + M)
     excel_by_utr: dict[str, list[NormalizedTransactionRow]] = defaultdict(list)
@@ -381,6 +408,13 @@ def reconcile_transactions(
             out_pd_amt = pd_sum
             out_diff = diff
             out_abs_diff = abs_diff
+
+            ex_dates = {r.date.strip() for r in ex_list if r.date and r.date.strip()}
+            pd_dates = {r.date.strip() for r in pd_list if r.date and r.date.strip()}
+            if ex_dates and pd_dates and ex_dates.isdisjoint(pd_dates):
+                notes.append(
+                    f"Date differs (Ledger: {', '.join(sorted(ex_dates))}, Bank: {', '.join(sorted(pd_dates))})."
+                )
 
         elif pd_count > 0 and ex_count == 0:
             assert pd_sum is not None

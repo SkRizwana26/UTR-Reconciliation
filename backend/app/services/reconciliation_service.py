@@ -18,7 +18,8 @@ from app.reconciliation.engine import (
     ReconciledTransactionGroup,
     ReconciliationEngineResult,
     ReconciliationOptions,
-    reconcile_transactions,
+    normalize_source_rows,
+    reconcile_normalized_rows,
 )
 from app.schemas.files import (
     ColumnMetadata,
@@ -150,6 +151,7 @@ def _serialize_source_row(row: NormalizedTransactionRow) -> SourceTransactionAud
         date=row.date,
         description=row.description,
         valid=row.valid,
+        source_filename=row.source_filename,
         warnings=row.warnings,
         errors=row.errors,
         original_data=row.original_data,
@@ -231,56 +233,66 @@ def _resolve_column(
     detected: str | None,
     available: list[str],
     label: str,
+    filename: str | None = None,
+    strict_requested: bool = True,
 ) -> str:
-    chosen = requested or detected
+    if requested and requested in available:
+        return requested
+    if requested and strict_requested and requested not in available:
+        raise FileValidationError(
+            f"Selected {label} '{requested}' does not exist in extracted headers"
+            + (f" of '{filename}'." if filename else "."),
+            code="COLUMN_NOT_FOUND",
+            details={"column": requested, "available_columns": available, "filename": filename},
+        )
+    chosen = detected
     if not chosen:
         raise FileValidationError(
-            f"Could not automatically detect {label}. Please specify it manually.",
+            f"Could not automatically detect {label}"
+            + (f" in '{filename}'." if filename else ".")
+            + " Please specify it manually.",
             code="COLUMN_MAPPING_REQUIRED",
-            details={"available_columns": available},
+            details={"available_columns": available, "filename": filename},
         )
     if chosen not in available:
         raise FileValidationError(
-            f"Selected {label} '{chosen}' does not exist in extracted headers.",
+            f"Detected {label} '{chosen}' does not exist in extracted headers"
+            + (f" of '{filename}'." if filename else "."),
             code="COLUMN_NOT_FOUND",
-            details={"column": chosen, "available_columns": available},
+            details={"column": chosen, "available_columns": available, "filename": filename},
         )
     return chosen
 
 
-def execute_reconciliation_from_files(
+def _parse_slot_file(
+    entry: StoredFileEntry,
     *,
-    excel_entry: StoredFileEntry,
-    pdf_entry: StoredFileEntry,
-    request: ReconciliationRunRequest,
+    slot: str,
+    sheet_name: str | None,
+    use_ocr: bool,
     settings: Settings,
-) -> tuple[ReconciliationEngineResult, dict[str, Any], list[str]]:
-    """Parse both source files (any supported format), resolve mappings, and execute reconciliation."""
-    ext1 = excel_entry.extension.lower()
-    if ext1 in settings.excel_extension_set:
-        excel_res = ExcelParser().parse(
-            excel_entry.temp_path,
-            sheet_name=request.excel_mapping.sheet_name,
-        )
-    elif ext1 in settings.pdf_extension_set:
-        p1 = BankPDFParser(settings=settings).parse(excel_entry.temp_path, use_ocr=request.use_ocr)
-        excel_res = as_excel_result(file_type="pdf", headers=p1.headers, rows=p1.rows, warnings=p1.warnings)
-    elif ext1 in settings.image_extension_set:
-        headers, rows, _text, _conf, _avail, _needs, warnings = parse_image_file(excel_entry.temp_path, settings)
-        excel_res = as_excel_result(file_type=ext1.lstrip("."), headers=headers, rows=rows, warnings=warnings)
-    elif ext1 in settings.text_extension_set:
-        headers, rows, _text, warnings = parse_text_file(excel_entry.temp_path)
-        excel_res = as_excel_result(file_type="txt", headers=headers, rows=rows, warnings=warnings)
-    else:
-        raise FileValidationError(f"Unsupported file format '{ext1}'.")
+) -> ExcelExtractionResult | PDFExtractionResult:
+    ext = entry.extension.lower()
+    if slot == "excel":
+        if ext in settings.excel_extension_set:
+            return ExcelParser().parse(entry.temp_path, sheet_name=sheet_name)
+        if ext in settings.pdf_extension_set:
+            p1 = BankPDFParser(settings=settings).parse(entry.temp_path, use_ocr=use_ocr)
+            return as_excel_result(file_type="pdf", headers=p1.headers, rows=p1.rows, warnings=p1.warnings)
+        if ext in settings.image_extension_set:
+            headers, rows, _text, _conf, _avail, _needs, warnings = parse_image_file(entry.temp_path, settings)
+            return as_excel_result(file_type=ext.lstrip("."), headers=headers, rows=rows, warnings=warnings)
+        if ext in settings.text_extension_set:
+            headers, rows, _text, warnings = parse_text_file(entry.temp_path)
+            return as_excel_result(file_type="txt", headers=headers, rows=rows, warnings=warnings)
+        raise FileValidationError(f"Unsupported file format '{ext}' in '{entry.sanitized_filename}'.")
 
-    ext2 = pdf_entry.extension.lower()
-    if ext2 in settings.pdf_extension_set:
-        pdf_res = BankPDFParser(settings=settings).parse(pdf_entry.temp_path, use_ocr=request.use_ocr)
-    elif ext2 in settings.image_extension_set:
-        headers, rows, text, conf, ocr_avail, needs_ver, warnings = parse_image_file(pdf_entry.temp_path, settings)
-        pdf_res = as_pdf_result(
-            extraction_method=f"ocr_{ext2.lstrip('.')}",
+    if ext in settings.pdf_extension_set:
+        return BankPDFParser(settings=settings).parse(entry.temp_path, use_ocr=use_ocr)
+    if ext in settings.image_extension_set:
+        headers, rows, text, conf, ocr_avail, needs_ver, warnings = parse_image_file(entry.temp_path, settings)
+        return as_pdf_result(
+            extraction_method=f"ocr_{ext.lstrip('.')}",
             headers=headers,
             rows=rows,
             extracted_text=text,
@@ -290,56 +302,41 @@ def execute_reconciliation_from_files(
             mean_ocr_confidence=conf,
             needs_manual_verification=needs_ver,
         )
-    elif ext2 in settings.text_extension_set:
-        headers, rows, text, warnings = parse_text_file(pdf_entry.temp_path)
-        pdf_res = as_pdf_result(
+    if ext in settings.text_extension_set:
+        headers, rows, text, warnings = parse_text_file(entry.temp_path)
+        return as_pdf_result(
             extraction_method="text_txt",
             headers=headers,
             rows=rows,
             extracted_text=text,
             warnings=warnings,
         )
-    elif ext2 in settings.excel_extension_set:
-        e2 = ExcelParser().parse(pdf_entry.temp_path)
-        pdf_res = as_pdf_result(
+    if ext in settings.excel_extension_set:
+        e2 = ExcelParser().parse(entry.temp_path)
+        return as_pdf_result(
             extraction_method=e2.file_type,
             headers=e2.headers,
             rows=e2.rows,
             extracted_text="",
             warnings=e2.warnings,
         )
-    else:
-        raise FileValidationError(f"Unsupported file format '{ext2}'.")
+    raise FileValidationError(f"Unsupported file format '{ext}' in '{entry.sanitized_filename}'.")
 
-    ex_utr = _resolve_column(
-        requested=request.excel_mapping.utr_column,
-        detected=excel_res.suggested_utr_column,
-        available=excel_res.headers,
-        label="Excel UTR column",
-    )
-    ex_amt = _resolve_column(
-        requested=request.excel_mapping.amount_column,
-        detected=excel_res.suggested_amount_column,
-        available=excel_res.headers,
-        label="Excel Amount column",
-    )
-    pd_utr = _resolve_column(
-        requested=request.pdf_mapping.utr_column,
-        detected=pdf_res.suggested_utr_column,
-        available=pdf_res.headers,
-        label="PDF UTR column",
-    )
-    pd_amt = _resolve_column(
-        requested=request.pdf_mapping.amount_column,
-        detected=pdf_res.suggested_amount_column,
-        available=pdf_res.headers,
-        label="PDF Amount column",
-    )
 
-    ex_date = request.excel_mapping.date_column or excel_res.suggested_date_column
-    ex_desc = request.excel_mapping.description_column or excel_res.suggested_description_column
-    pd_date = request.pdf_mapping.date_column or pdf_res.suggested_date_column
-    pd_desc = request.pdf_mapping.description_column or pdf_res.suggested_description_column
+def execute_reconciliation_from_files(
+    *,
+    excel_entry: StoredFileEntry | None = None,
+    pdf_entry: StoredFileEntry | None = None,
+    excel_entries: list[StoredFileEntry] | None = None,
+    pdf_entries: list[StoredFileEntry] | None = None,
+    request: ReconciliationRunRequest,
+    settings: Settings,
+) -> tuple[ReconciliationEngineResult, dict[str, Any], list[str]]:
+    """Parse all source files in both categories, normalize per-file mappings, and reconcile."""
+    resolved_excel = excel_entries if excel_entries is not None else ([excel_entry] if excel_entry else [])
+    resolved_pdf = pdf_entries if pdf_entries is not None else ([pdf_entry] if pdf_entry else [])
+    if not resolved_excel or not resolved_pdf:
+        raise FileValidationError("At least one Ledger file and one Bank Statement file are required.")
 
     options = ReconciliationOptions(
         amount_tolerance=request.amount_tolerance,
@@ -349,35 +346,133 @@ def execute_reconciliation_from_files(
         aggregate_partial_payments=request.aggregate_partial_payments,
     )
 
-    engine_result = reconcile_transactions(
-        excel_rows=excel_res.rows,
-        pdf_rows=pdf_res.rows,
-        excel_utr_column=ex_utr,
-        excel_amount_column=ex_amt,
-        pdf_utr_column=pd_utr,
-        pdf_amount_column=pd_amt,
-        excel_date_column=ex_date if ex_date in excel_res.headers else None,
-        excel_description_column=ex_desc if ex_desc in excel_res.headers else None,
-        pdf_date_column=pd_date if pd_date in pdf_res.headers else None,
-        pdf_description_column=pd_desc if pd_desc in pdf_res.headers else None,
+    all_excel_valid: list[NormalizedTransactionRow] = []
+    all_excel_invalid: list[NormalizedTransactionRow] = []
+    all_pdf_valid: list[NormalizedTransactionRow] = []
+    all_pdf_invalid: list[NormalizedTransactionRow] = []
+    all_warnings: list[str] = []
+
+    strict_excel = len(resolved_excel) == 1
+    first_excel_mapping: dict[str, Any] = {}
+    for idx, entry in enumerate(resolved_excel):
+        parsed = _parse_slot_file(
+            entry,
+            slot="excel",
+            sheet_name=request.excel_mapping.sheet_name if idx == 0 else None,
+            use_ocr=request.use_ocr,
+            settings=settings,
+        )
+        assert isinstance(parsed, ExcelExtractionResult)
+        all_warnings.extend(parsed.warnings)
+        ex_utr = _resolve_column(
+            requested=request.excel_mapping.utr_column,
+            detected=parsed.suggested_utr_column,
+            available=parsed.headers,
+            label="Excel UTR column",
+            filename=entry.sanitized_filename,
+            strict_requested=strict_excel,
+        )
+        ex_amt = _resolve_column(
+            requested=request.excel_mapping.amount_column,
+            detected=parsed.suggested_amount_column,
+            available=parsed.headers,
+            label="Excel Amount column",
+            filename=entry.sanitized_filename,
+            strict_requested=strict_excel,
+        )
+        req_date = request.excel_mapping.date_column
+        ex_date = req_date if (req_date and req_date in parsed.headers) else parsed.suggested_date_column
+        req_desc = request.excel_mapping.description_column
+        ex_desc = req_desc if (req_desc and req_desc in parsed.headers) else parsed.suggested_description_column
+
+        tagged_rows = [{**row, "_source_filename": entry.sanitized_filename} for row in parsed.rows]
+        valid_rows, invalid_rows = normalize_source_rows(
+            tagged_rows,
+            source="excel",
+            utr_column=ex_utr,
+            amount_column=ex_amt,
+            date_column=ex_date if ex_date in parsed.headers else None,
+            description_column=ex_desc if ex_desc in parsed.headers else None,
+            options=options,
+        )
+        all_excel_valid.extend(valid_rows)
+        all_excel_invalid.extend(invalid_rows)
+        if idx == 0:
+            first_excel_mapping = {
+                "sheet_name": parsed.selected_sheet,
+                "utr_column": ex_utr,
+                "amount_column": ex_amt,
+                "date_column": ex_date if ex_date in parsed.headers else None,
+                "description_column": ex_desc if ex_desc in parsed.headers else None,
+                "files": [e.sanitized_filename for e in resolved_excel],
+            }
+
+    strict_pdf = len(resolved_pdf) == 1
+    first_pdf_mapping: dict[str, Any] = {}
+    for idx, entry in enumerate(resolved_pdf):
+        parsed = _parse_slot_file(
+            entry,
+            slot="pdf",
+            sheet_name=None,
+            use_ocr=request.use_ocr,
+            settings=settings,
+        )
+        assert isinstance(parsed, PDFExtractionResult)
+        all_warnings.extend(parsed.warnings)
+        pd_utr = _resolve_column(
+            requested=request.pdf_mapping.utr_column,
+            detected=parsed.suggested_utr_column,
+            available=parsed.headers,
+            label="PDF UTR column",
+            filename=entry.sanitized_filename,
+            strict_requested=strict_pdf,
+        )
+        pd_amt = _resolve_column(
+            requested=request.pdf_mapping.amount_column,
+            detected=parsed.suggested_amount_column,
+            available=parsed.headers,
+            label="PDF Amount column",
+            filename=entry.sanitized_filename,
+            strict_requested=strict_pdf,
+        )
+        req_date = request.pdf_mapping.date_column
+        pd_date = req_date if (req_date and req_date in parsed.headers) else parsed.suggested_date_column
+        req_desc = request.pdf_mapping.description_column
+        pd_desc = req_desc if (req_desc and req_desc in parsed.headers) else parsed.suggested_description_column
+
+        tagged_rows = [{**row, "_source_filename": entry.sanitized_filename} for row in parsed.rows]
+        valid_rows, invalid_rows = normalize_source_rows(
+            tagged_rows,
+            source="pdf",
+            utr_column=pd_utr,
+            amount_column=pd_amt,
+            date_column=pd_date if pd_date in parsed.headers else None,
+            description_column=pd_desc if pd_desc in parsed.headers else None,
+            options=options,
+        )
+        all_pdf_valid.extend(valid_rows)
+        all_pdf_invalid.extend(invalid_rows)
+        if idx == 0:
+            first_pdf_mapping = {
+                "extraction_method": parsed.extraction_method,
+                "utr_column": pd_utr,
+                "amount_column": pd_amt,
+                "date_column": pd_date if pd_date in parsed.headers else None,
+                "description_column": pd_desc if pd_desc in parsed.headers else None,
+                "files": [e.sanitized_filename for e in resolved_pdf],
+            }
+
+    engine_result = reconcile_normalized_rows(
+        excel_valid=all_excel_valid,
+        excel_invalid=all_excel_invalid,
+        pdf_valid=all_pdf_valid,
+        pdf_invalid=all_pdf_invalid,
         options=options,
     )
 
     mapping_used = {
-        "excel": {
-            "sheet_name": excel_res.selected_sheet,
-            "utr_column": ex_utr,
-            "amount_column": ex_amt,
-            "date_column": ex_date if ex_date in excel_res.headers else None,
-            "description_column": ex_desc if ex_desc in excel_res.headers else None,
-        },
-        "pdf": {
-            "extraction_method": pdf_res.extraction_method,
-            "utr_column": pd_utr,
-            "amount_column": pd_amt,
-            "date_column": pd_date if pd_date in pdf_res.headers else None,
-            "description_column": pd_desc if pd_desc in pdf_res.headers else None,
-        },
+        "excel": first_excel_mapping,
+        "pdf": first_pdf_mapping,
         "options": {
             "amount_tolerance": format_decimal(request.amount_tolerance),
             "case_sensitive_utr": request.case_sensitive_utr,
@@ -387,5 +482,5 @@ def execute_reconciliation_from_files(
         },
     }
 
-    combined_warnings = list(dict.fromkeys(excel_res.warnings + pdf_res.warnings))
+    combined_warnings = list(dict.fromkeys(all_warnings))
     return engine_result, mapping_used, combined_warnings

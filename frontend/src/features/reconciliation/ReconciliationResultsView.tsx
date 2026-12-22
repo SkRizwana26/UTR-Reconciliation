@@ -504,7 +504,10 @@ export function ReconciliationResultsView({
                           <ul className="space-y-1">
                             {dup.excel_transactions.map((t, i) => (
                               <li key={i} className="flex justify-between gap-2">
-                                <span>Row #{t.row_number} ({t.raw_utr})</span>
+                                <span>
+                                  {t.source_filename ? `${t.source_filename} · ` : ''}
+                                  Row #{t.row_number} ({t.raw_utr})
+                                </span>
                                 <span className="tabular-nums font-medium">
                                   {formatCurrency(t.amount, preferences.currency)}
                                 </span>
@@ -524,6 +527,7 @@ export function ReconciliationResultsView({
                             {dup.pdf_transactions.map((t, i) => (
                               <li key={i} className="flex justify-between gap-2">
                                 <span>
+                                  {t.source_filename ? `${t.source_filename} · ` : ''}
                                   {t.page_number ? `Pg ${t.page_number}, ` : ''}Row #{t.row_number} ({t.raw_utr})
                                 </span>
                                 <span className="tabular-nums font-medium">
@@ -717,6 +721,7 @@ export function ReconciliationResultsView({
                                           className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-1 last:border-none"
                                         >
                                           <span className="text-slate-700">
+                                            {t.source_filename ? `${t.source_filename} · ` : ''}
                                             Row #{t.row_number} · <code className="text-[11px]">{t.raw_utr}</code>
                                             {t.date ? ` · ${t.date}` : ''}
                                           </span>
@@ -744,6 +749,7 @@ export function ReconciliationResultsView({
                                           className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-1 last:border-none"
                                         >
                                           <span className="text-slate-700">
+                                            {t.source_filename ? `${t.source_filename} · ` : ''}
                                             {t.page_number ? `Pg ${t.page_number}, ` : ''}Row #{t.row_number} ·{' '}
                                             <code className="text-[11px]">{t.raw_utr}</code>
                                             {t.date ? ` · ${t.date}` : ''}

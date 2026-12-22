@@ -33,11 +33,11 @@ interface FileUploadCardProps {
   description: string;
   acceptedExtensions: readonly string[];
   acceptAttr: string;
-  state: UploadedFileState | null;
+  files: UploadedFileState[];
   maxSizeMb?: number;
-  onSelectFile: (file: File) => void;
-  onRemove: () => void;
-  onRetry: () => void;
+  onSelectFiles: (files: File[]) => void;
+  onRemove: (index: number) => void;
+  onRetry: (index: number) => void;
 }
 
 export function FileUploadCard({
@@ -46,37 +46,63 @@ export function FileUploadCard({
   description,
   acceptedExtensions,
   acceptAttr,
-  state,
+  files,
   maxSizeMb = MAX_UPLOAD_SIZE_MB,
-  onSelectFile,
+  onSelectFiles,
   onRemove,
   onRetry,
 }: FileUploadCardProps) {
   const inputRef = useRef<HTMLInputElement | null>(null);
   const [dragging, setDragging] = useState(false);
-  const [localError, setLocalError] = useState<string | null>(null);
+  const [localErrors, setLocalErrors] = useState<string[]>([]);
 
   const Icon = category === 'excel' ? FileSpreadsheet : FileText;
+  const anyUploading = files.some((f) => f.status === 'uploading');
+  const allUploaded = files.length > 0 && files.every((f) => f.status === 'uploaded');
 
-  const handleCandidate = (file: File | undefined) => {
-    setLocalError(null);
-    if (!file) return;
+  const handleCandidates = (fileList: FileList | null | undefined) => {
+    setLocalErrors([]);
+    if (!fileList || fileList.length === 0) return;
 
-    if (!hasAllowedExtension(file.name, acceptedExtensions)) {
-      setLocalError(
-        `Unsupported file extension. Allowed: ${acceptedExtensions.join(', ')}.`
-      );
-      return;
+    const existingKeys = new Set(
+      files.map((item) => `${item.file.name.toLowerCase()}::${item.file.size}`)
+    );
+    const batchKeys = new Set<string>();
+    const validFiles: File[] = [];
+    const errors: string[] = [];
+
+    for (const file of Array.from(fileList)) {
+      const key = `${file.name.toLowerCase()}::${file.size}`;
+      if (existingKeys.has(key) || batchKeys.has(key)) {
+        errors.push(`${file.name}: Duplicate file already selected.`);
+        continue;
+      }
+      if (!hasAllowedExtension(file.name, acceptedExtensions)) {
+        errors.push(
+          `${file.name}: Unsupported file extension. Allowed: ${acceptedExtensions.join(', ')}.`
+        );
+        continue;
+      }
+      if (file.size === 0) {
+        errors.push(`${file.name}: Selected file is empty (0 bytes).`);
+        continue;
+      }
+      if (file.size > maxSizeMb * 1024 * 1024) {
+        errors.push(
+          `${file.name}: File exceeds the maximum allowed size of ${maxSizeMb} MB.`
+        );
+        continue;
+      }
+      batchKeys.add(key);
+      validFiles.push(file);
     }
-    if (file.size === 0) {
-      setLocalError('Selected file is empty (0 bytes).');
-      return;
+
+    if (errors.length > 0) {
+      setLocalErrors(errors);
     }
-    if (file.size > maxSizeMb * 1024 * 1024) {
-      setLocalError(`File exceeds the maximum allowed size of ${maxSizeMb} MB.`);
-      return;
+    if (validFiles.length > 0) {
+      onSelectFiles(validFiles);
     }
-    onSelectFile(file);
   };
 
   return (
@@ -90,13 +116,13 @@ export function FileUploadCard({
         onDrop={(e) => {
           e.preventDefault();
           setDragging(false);
-          handleCandidate(e.dataTransfer.files[0]);
+          handleCandidates(e.dataTransfer.files);
         }}
         className={cn(
           'flex flex-col items-center justify-center rounded-lg border-2 border-dashed px-5 py-8 text-center transition-colors',
           dragging
             ? 'border-blue-500 bg-blue-50/70'
-            : state?.status === 'uploaded'
+            : allUploaded
               ? 'border-emerald-300 bg-emerald-50/30'
               : 'border-slate-300 bg-slate-50/60 hover:border-slate-400'
         )}
@@ -113,10 +139,11 @@ export function FileUploadCard({
         <input
           ref={inputRef}
           type="file"
+          multiple
           accept={acceptAttr}
           className="hidden"
           onChange={(e) => {
-            handleCandidate(e.target.files?.[0]);
+            handleCandidates(e.target.files);
             e.target.value = '';
           }}
           aria-label={title}
@@ -127,98 +154,119 @@ export function FileUploadCard({
           size="sm"
           className="mt-3"
           onClick={() => inputRef.current?.click()}
-          disabled={state?.status === 'uploading'}
+          disabled={anyUploading}
         >
-          {state ? 'Replace File' : 'Browse File'}
+          {files.length > 0 ? 'Add More Files' : 'Browse Files'}
         </Button>
       </div>
 
-      {localError && (
+      {localErrors.length > 0 && (
         <div
           role="alert"
-          className="flex items-start gap-2 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700"
+          className="space-y-1 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700"
         >
-          <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
-          <span>{localError}</span>
+          {localErrors.map((errMsg) => (
+            <div key={errMsg} className="flex items-start gap-2">
+              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+              <span>{errMsg}</span>
+            </div>
+          ))}
         </div>
       )}
 
-      {state && (
-        <div className="rounded-lg border border-slate-200 bg-white p-3.5">
-          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-            <div className="flex min-w-0 items-start gap-3">
-              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md border border-slate-200 bg-slate-50 text-navy-800">
-                <Icon className="h-4 w-4" aria-hidden="true" />
-              </div>
-              <div className="min-w-0">
-                <p className="truncate text-sm font-medium text-navy-900">
-                  {state.file.name}
-                </p>
-                <p className="mt-0.5 text-xs text-slate-500">
-                  {formatBytes(state.file.size)} ·{' '}
-                  {state.uploadResponse?.extension || state.file.type || 'file'}
-                </p>
-              </div>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2">
-              {state.status === 'uploading' && (
-                <Badge variant="info">
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                  Uploading {state.progress}%
-                </Badge>
-              )}
-              {state.status === 'uploaded' && (
-                <Badge variant="success">
-                  <CheckCircle2 className="h-3.5 w-3.5" />
-                  Validated &amp; Uploaded
-                </Badge>
-              )}
-              {state.status === 'error' && (
-                <>
-                  <Badge variant="danger">
-                    <AlertCircle className="h-3.5 w-3.5" />
-                    Failed
-                  </Badge>
-                  <Button variant="outline" size="sm" onClick={onRetry}>
-                    <RefreshCw className="h-3.5 w-3.5" />
-                    Retry
-                  </Button>
-                </>
-              )}
-              <Button
-                variant="ghost"
-                size="sm"
-                onClick={onRemove}
-                aria-label={`Remove ${state.file.name}`}
-              >
-                <Trash2 className="h-4 w-4 text-slate-500" />
-              </Button>
-            </div>
+      {files.length > 0 && (
+        <div className="space-y-2">
+          <div className="flex items-center justify-between px-0.5 text-xs text-slate-600">
+            <span className="font-medium">
+              {files.length} {files.length === 1 ? 'file' : 'files'} selected
+            </span>
           </div>
 
-          {state.status === 'uploading' && (
-            <div className="mt-3 h-1.5 w-full overflow-hidden rounded-full bg-slate-100">
-              <div
-                className="h-full bg-blue-600 transition-all"
-                style={{ width: `${state.progress}%` }}
-              />
+          {files.map((state, index) => (
+            <div
+              key={`${state.file.name}-${state.file.size}-${index}`}
+              className="rounded-lg border border-slate-200 bg-white p-3.5"
+            >
+              <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                <div className="flex min-w-0 items-start gap-3">
+                  <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md border border-slate-200 bg-slate-50 text-navy-800">
+                    <Icon className="h-4 w-4" aria-hidden="true" />
+                  </div>
+                  <div className="min-w-0">
+                    <p className="truncate text-sm font-medium text-navy-900">
+                      {state.file.name}
+                    </p>
+                    <p className="mt-0.5 text-xs text-slate-500">
+                      {formatBytes(state.file.size)} ·{' '}
+                      {state.uploadResponse?.extension || state.file.type || 'file'}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  {state.status === 'uploading' && (
+                    <Badge variant="info">
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      Uploading {state.progress}%
+                    </Badge>
+                  )}
+                  {state.status === 'uploaded' && (
+                    <Badge variant="success">
+                      <CheckCircle2 className="h-3.5 w-3.5" />
+                      Validated &amp; Uploaded
+                    </Badge>
+                  )}
+                  {state.status === 'error' && (
+                    <>
+                      <Badge variant="danger">
+                        <AlertCircle className="h-3.5 w-3.5" />
+                        Failed
+                      </Badge>
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        onClick={() => onRetry(index)}
+                      >
+                        <RefreshCw className="h-3.5 w-3.5" />
+                        Retry
+                      </Button>
+                    </>
+                  )}
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => onRemove(index)}
+                    aria-label={`Remove ${state.file.name}`}
+                  >
+                    <Trash2 className="h-4 w-4 text-slate-500" />
+                  </Button>
+                </div>
+              </div>
+
+              {state.status === 'uploading' && (
+                <div className="mt-3 h-1.5 w-full overflow-hidden rounded-full bg-slate-100">
+                  <div
+                    className="h-full bg-blue-600 transition-all"
+                    style={{ width: `${state.progress}%` }}
+                  />
+                </div>
+              )}
+
+              {state.uploadResponse && state.uploadResponse.warnings.length > 0 && (
+                <ul className="mt-2.5 list-disc space-y-0.5 rounded-md border border-amber-200 bg-amber-50 px-5 py-2 text-xs text-amber-800">
+                  {state.uploadResponse.warnings.map((w) => (
+                    <li key={w}>{w}</li>
+                  ))}
+                </ul>
+              )}
+
+              {state.errorMessage && (
+                <p className="mt-2.5 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
+                  {state.errorMessage}
+                </p>
+              )}
             </div>
-          )}
-
-          {state.uploadResponse && state.uploadResponse.warnings.length > 0 && (
-            <ul className="mt-2.5 list-disc space-y-0.5 rounded-md border border-amber-200 bg-amber-50 px-5 py-2 text-xs text-amber-800">
-              {state.uploadResponse.warnings.map((w) => (
-                <li key={w}>{w}</li>
-              ))}
-            </ul>
-          )}
-
-          {state.errorMessage && (
-            <p className="mt-2.5 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
-              {state.errorMessage}
-            </p>
-          )}
+          ))}
         </div>
       )}
     </div>

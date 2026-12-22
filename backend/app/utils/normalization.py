@@ -43,6 +43,7 @@ UTR_COLUMN_ALIASES: tuple[str, ...] = (
     "bank ref",
     "reference number",
     "reference no",
+    "reference",
     "ref no",
     "ref number",
     "transaction id",

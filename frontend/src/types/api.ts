@@ -171,6 +171,8 @@ export interface ReconciliationRunRequest {
   session_id?: string | null;
   excel_file_id: string;
   pdf_file_id: string;
+  excel_file_ids?: string[];
+  pdf_file_ids?: string[];
   job_name?: string | null;
   excel_mapping: SourceMappingInput;
   pdf_mapping: SourceMappingInput;
@@ -195,6 +197,7 @@ export interface SourceTransactionAudit {
   date: string | null;
   description: string | null;
   valid: boolean;
+  source_filename?: string | null;
   warnings: string[];
   errors: string[];
   original_data: Record<string, unknown>;

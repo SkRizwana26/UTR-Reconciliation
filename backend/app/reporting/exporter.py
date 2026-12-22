@@ -272,9 +272,13 @@ def _build_csv(
         "Duplicate in PDF",
         "Partial Payment",
         "Needs Manual Review",
+        "Ledger Source Files",
+        "Bank Source Files",
         "Notes",
     ])
     for g in _filter_groups(result, scope, include_matched, include_discrepancies):
+        ex_files = ", ".join(sorted({r.source_filename for r in g.excel_transactions if r.source_filename}))
+        pd_files = ", ".join(sorted({r.source_filename for r in g.pdf_transactions if r.source_filename}))
         writer.writerow([
             g.utr_number,
             g.status,
@@ -288,6 +292,8 @@ def _build_csv(
             "Yes" if g.is_duplicate_in_pdf else "No",
             "Yes" if g.is_partial_payment else "No",
             "Yes" if g.needs_manual_review else "No",
+            ex_files,
+            pd_files,
             " | ".join(g.notes),
         ])
     return buf.getvalue().encode("utf-8-sig")
@@ -399,17 +405,19 @@ def _build_xlsx(
     ws_miss.append(["UTR Number", "Source File", "Amount", "Missing Status", "Notes"])
     for g in result.transactions:
         if g.status == "MISSING_IN_EXCEL":
+            src = ", ".join(sorted({r.source_filename for r in g.pdf_transactions if r.source_filename}))
             ws_miss.append([
                 g.utr_number,
-                pdf_filename or "Bank PDF",
+                src or pdf_filename or "Bank PDF",
                 _to_excel_num(g.pdf_amount),
                 "MISSING_IN_EXCEL",
                 " | ".join(g.notes),
             ])
         elif g.status == "MISSING_IN_PDF":
+            src = ", ".join(sorted({r.source_filename for r in g.excel_transactions if r.source_filename}))
             ws_miss.append([
                 g.utr_number,
-                excel_filename or "Excel Ledger",
+                src or excel_filename or "Excel Ledger",
                 _to_excel_num(g.excel_amount),
                 "MISSING_IN_PDF",
                 " | ".join(g.notes),

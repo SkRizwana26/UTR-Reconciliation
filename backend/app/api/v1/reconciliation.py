@@ -120,18 +120,18 @@ async def preview_reconciliation(
     request: ReconciliationRunRequest,
     settings: Settings = Depends(get_settings),
 ) -> ApiResponse[ReconciliationPreviewResponse]:
-    """Run a dry-run reconciliation against uploaded Excel and PDF files."""
-    excel_entry = session_store.get_file(request.excel_file_id, settings)
-    pdf_entry = session_store.get_file(request.pdf_file_id, settings)
+    """Run a dry-run reconciliation against all uploaded Ledger and Bank Statement files."""
+    excel_entries = [session_store.get_file(fid, settings) for fid in request.resolved_excel_file_ids]
+    pdf_entries = [session_store.get_file(fid, settings) for fid in request.resolved_pdf_file_ids]
 
     engine_result, mapping_used, warnings = execute_reconciliation_from_files(
-        excel_entry=excel_entry,
-        pdf_entry=pdf_entry,
+        excel_entries=excel_entries,
+        pdf_entries=pdf_entries,
         request=request,
         settings=settings,
     )
 
-    preview_id = request.session_id or excel_entry.session_id
+    preview_id = request.session_id or excel_entries[0].session_id
     sample = [
         serialize_transaction_group(g)
         for g in engine_result.transactions[: request.preview_limit]
@@ -150,6 +150,12 @@ async def preview_reconciliation(
     )
 
 
+def _format_filenames_label(entries: list) -> str:
+    if len(entries) == 1:
+        return entries[0].sanitized_filename
+    return f"{entries[0].sanitized_filename} (+{len(entries) - 1} more)"
+
+
 @router.post(
     "/run",
     response_model=ApiResponse[ReconciliationSessionDetail],
@@ -159,16 +165,16 @@ async def run_reconciliation(
     request: ReconciliationRunRequest,
     settings: Settings = Depends(get_settings),
 ) -> ApiResponse[ReconciliationSessionDetail]:
-    """Parse both files, reconcile using exact Decimal math, and optionally purge source temp files."""
-    excel_entry = session_store.get_file(request.excel_file_id, settings)
-    pdf_entry = session_store.get_file(request.pdf_file_id, settings)
+    """Parse all uploaded files in both categories, reconcile with exact Decimal math, and optionally purge source temp files."""
+    excel_entries = [session_store.get_file(fid, settings) for fid in request.resolved_excel_file_ids]
+    pdf_entries = [session_store.get_file(fid, settings) for fid in request.resolved_pdf_file_ids]
 
-    target_session_id = request.session_id or excel_entry.session_id
+    target_session_id = request.session_id or excel_entries[0].session_id
     sess = session_store.get_or_create_session(settings, session_id=target_session_id)
 
     engine_result, mapping_used, _warnings = execute_reconciliation_from_files(
-        excel_entry=excel_entry,
-        pdf_entry=pdf_entry,
+        excel_entries=excel_entries,
+        pdf_entries=pdf_entries,
         request=request,
         settings=settings,
     )
@@ -176,8 +182,8 @@ async def run_reconciliation(
     sess.result = engine_result
     sess.mapping_summary = mapping_used
     sess.job_name = request.job_name or f"Reconciliation {sess.session_id[:8]}"
-    sess.excel_filename = excel_entry.sanitized_filename
-    sess.pdf_filename = pdf_entry.sanitized_filename
+    sess.excel_filename = _format_filenames_label(excel_entries)
+    sess.pdf_filename = _format_filenames_label(pdf_entries)
     sess.status = ReconciliationStatus.COMPLETED.value
     sess.updated_at = datetime.now(timezone.utc)
     session_store.save_session_result(sess, settings)
@@ -237,10 +243,9 @@ async def run_reconciliation(
     # Optionally wipe uploaded source files immediately after processing
     if request.cleanup_source_files:
         session_store.cleanup_session_files(sess.session_id, settings)
-        if pdf_entry.session_id != sess.session_id:
-            session_store.delete_file(pdf_entry.file_id, settings)
-        if excel_entry.session_id != sess.session_id:
-            session_store.delete_file(excel_entry.file_id, settings)
+        for entry in excel_entries + pdf_entries:
+            if entry.session_id != sess.session_id:
+                session_store.delete_file(entry.file_id, settings)
 
     files_meta = [
         ReconciliationSessionFile(

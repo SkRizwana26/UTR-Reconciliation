@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useParams, Link } from 'react-router-dom';
 import {
   ChevronLeft,
@@ -50,10 +50,12 @@ export function NewReconciliationPage() {
 
   const [activeStep, setActiveStep] = useState<number>(1);
   const [sessionId, setSessionId] = useState<string | null>(routeSessionId ?? null);
+  const sessionIdRef = useRef<string | null>(routeSessionId ?? null);
+  sessionIdRef.current = sessionId;
 
-  // Step 1: Uploaded files
-  const [excelState, setExcelState] = useState<UploadedFileState | null>(null);
-  const [pdfState, setPdfState] = useState<UploadedFileState | null>(null);
+  // Step 1: Uploaded files (supports multiple files per category)
+  const [excelFiles, setExcelFiles] = useState<UploadedFileState[]>([]);
+  const [pdfFiles, setPdfFiles] = useState<UploadedFileState[]>([]);
 
   // Step 2: Extraction results
   const [excelExtract, setExcelExtract] = useState<ExcelExtractionResponse | null>(null);
@@ -127,64 +129,117 @@ export function NewReconciliationPage() {
     return () => controller.abort();
   }, [routeSessionId, notify]);
 
-  const performUpload = useCallback(
+  const uploadSingleFile = useCallback(
     async (
       file: File,
       category: 'excel' | 'pdf',
-      setter: React.Dispatch<React.SetStateAction<UploadedFileState | null>>
-    ) => {
-      setter({
-        file,
-        status: 'uploading',
-        progress: 0,
-        uploadResponse: null,
-        errorMessage: null,
+      setter: React.Dispatch<React.SetStateAction<UploadedFileState[]>>
+    ): Promise<string | null> => {
+      const matchesTarget = (item: UploadedFileState) =>
+        item.file.name === file.name && item.file.size === file.size;
+
+      setter((prev) => {
+        const idx = prev.findIndex(matchesTarget);
+        const nextItem: UploadedFileState = {
+          file,
+          status: 'uploading',
+          progress: 0,
+          uploadResponse: null,
+          errorMessage: null,
+        };
+        if (idx >= 0) {
+          const copy = [...prev];
+          copy[idx] = nextItem;
+          return copy;
+        }
+        return [...prev, nextItem];
       });
+
       try {
         const res = await uploadSourceFile(file, {
-          sessionId,
+          sessionId: sessionIdRef.current,
           expectedCategory: category,
           onProgress: (progress) => {
-            setter((prev) => (prev ? { ...prev, progress } : prev));
+            setter((prev) =>
+              prev.map((item) => (matchesTarget(item) ? { ...item, progress } : item))
+            );
           },
         });
         if (res.data) {
+          sessionIdRef.current = res.data.session_id;
           setSessionId(res.data.session_id);
-          setter({
-            file,
-            status: 'uploaded',
-            progress: 100,
-            uploadResponse: res.data,
-            errorMessage: null,
-          });
+          const uploadedData = res.data;
+          setter((prev) =>
+            prev.map((item) =>
+              matchesTarget(item)
+                ? {
+                    file,
+                    status: 'uploaded',
+                    progress: 100,
+                    uploadResponse: uploadedData,
+                    errorMessage: null,
+                  }
+                : item
+            )
+          );
           notify({
             type: 'success',
-            title: `${category === 'excel' ? 'Excel' : 'PDF'} uploaded`,
+            title: `${category === 'excel' ? 'Ledger' : 'Bank statement'} uploaded`,
             message: `${res.data.sanitized_filename} passed security checks.`,
           });
+          return res.data.session_id;
         }
       } catch (err) {
         const msg = extractApiErrorMessage(err);
-        setter({
-          file,
-          status: 'error',
-          progress: 0,
-          uploadResponse: null,
-          errorMessage: msg,
-        });
-        notify({ type: 'error', title: 'Upload failed', message: msg });
+        setter((prev) =>
+          prev.map((item) =>
+            matchesTarget(item)
+              ? {
+                  file,
+                  status: 'error',
+                  progress: 0,
+                  uploadResponse: null,
+                  errorMessage: msg,
+                }
+              : item
+          )
+        );
+        notify({ type: 'error', title: 'Upload failed', message: `${file.name}: ${msg}` });
+      }
+      return null;
+    },
+    [notify]
+  );
+
+  const performBatchUpload = useCallback(
+    async (
+      files: File[],
+      category: 'excel' | 'pdf',
+      setter: React.Dispatch<React.SetStateAction<UploadedFileState[]>>
+    ) => {
+      if (files.length === 0) return;
+      const [first, ...rest] = files;
+      if (!sessionIdRef.current) {
+        await uploadSingleFile(first, category, setter);
+        if (rest.length > 0) {
+          await Promise.all(rest.map((f) => uploadSingleFile(f, category, setter)));
+        }
+      } else {
+        await Promise.all(files.map((f) => uploadSingleFile(f, category, setter)));
       }
     },
-    [notify, sessionId]
+    [uploadSingleFile]
   );
 
   const handleRemoveFile = async (
-    state: UploadedFileState | null,
-    setter: React.Dispatch<React.SetStateAction<UploadedFileState | null>>,
+    index: number,
+    files: UploadedFileState[],
+    setter: React.Dispatch<React.SetStateAction<UploadedFileState[]>>,
     clearExtract: () => void
   ) => {
-    const fileId = state?.uploadResponse?.file_id;
-    setter(null);
+    const target = files[index];
+    const fileId = target?.uploadResponse?.file_id;
+    setter((prev) => prev.filter((_, i) => i !== index));
     clearExtract();
     if (fileId) {
       try {
@@ -197,40 +252,121 @@ export function NewReconciliationPage() {
 
   const runExtraction = useCallback(
     async (opts?: { sheetName?: string; useOcr?: boolean }) => {
-      const exId = excelState?.uploadResponse?.file_id;
-      const pdId = pdfState?.uploadResponse?.file_id;
-      if (!exId || !pdId) return;
+      const exIds = excelFiles
+        .map((f) => f.uploadResponse?.file_id)
+        .filter((id): id is string => Boolean(id));
+      const pdIds = pdfFiles
+        .map((f) => f.uploadResponse?.file_id)
+        .filter((id): id is string => Boolean(id));
+      if (exIds.length === 0 || pdIds.length === 0) return;
 
       setExtracting(true);
       setExtractError(null);
       try {
-        const [exRes, pdRes] = await Promise.all([
-          extractExcelFile({
-            fileId: exId,
-            sheetName: opts?.sheetName ?? (selectedSheet || undefined),
-            limit: 25,
-          }),
-          extractPdfFile({
-            fileId: pdId,
-            useOcr: opts?.useOcr ?? forceOcr,
-            limit: 25,
-          }),
+        const [exResults, pdResults] = await Promise.all([
+          Promise.all(
+            exIds.map((fileId, idx) =>
+              extractExcelFile({
+                fileId,
+                sheetName: idx === 0 ? (opts?.sheetName ?? (selectedSheet || undefined)) : undefined,
+                limit: 25,
+              })
+            )
+          ),
+          Promise.all(
+            pdIds.map((fileId) =>
+              extractPdfFile({
+                fileId,
+                useOcr: opts?.useOcr ?? forceOcr,
+                limit: 25,
+              })
+            )
+          ),
         ]);
 
-        if (exRes.data) {
-          setExcelExtract(exRes.data);
-          setSelectedSheet(exRes.data.selected_sheet);
-          setExcelUtrCol(exRes.data.suggested_mapping.utr_column || '');
-          setExcelAmountCol(exRes.data.suggested_mapping.amount_column || '');
-          setExcelDateCol(exRes.data.suggested_mapping.date_column || '');
-          setExcelDescCol(exRes.data.suggested_mapping.description_column || '');
+        const exPayloads = exResults
+          .map((r) => r.data)
+          .filter((d): d is ExcelExtractionResponse => Boolean(d));
+        if (exPayloads.length > 0) {
+          const firstEx = exPayloads[0];
+          const mergedHeaders = Array.from(
+            new Set(exPayloads.flatMap((p) => p.headers))
+          );
+          const mergedEx: ExcelExtractionResponse = {
+            ...firstEx,
+            headers: mergedHeaders,
+            rows: exPayloads.flatMap((p) => p.rows),
+            total_rows: exPayloads.reduce((sum, p) => sum + p.total_rows, 0),
+            warnings: Array.from(new Set(exPayloads.flatMap((p) => p.warnings))),
+            suggested_mapping: {
+              utr_column:
+                exPayloads.find((p) => p.suggested_mapping.utr_column)?.suggested_mapping
+                  .utr_column ?? null,
+              amount_column:
+                exPayloads.find((p) => p.suggested_mapping.amount_column)?.suggested_mapping
+                  .amount_column ?? null,
+              date_column:
+                exPayloads.find((p) => p.suggested_mapping.date_column)?.suggested_mapping
+                  .date_column ?? null,
+              description_column:
+                exPayloads.find((p) => p.suggested_mapping.description_column)
+                  ?.suggested_mapping.description_column ?? null,
+            },
+          };
+          setExcelExtract(mergedEx);
+          setSelectedSheet(firstEx.selected_sheet);
+          setExcelUtrCol(mergedEx.suggested_mapping.utr_column || '');
+          setExcelAmountCol(mergedEx.suggested_mapping.amount_column || '');
+          setExcelDateCol(mergedEx.suggested_mapping.date_column || '');
+          setExcelDescCol(mergedEx.suggested_mapping.description_column || '');
         }
-        if (pdRes.data) {
-          setPdfExtract(pdRes.data);
-          setPdfUtrCol(pdRes.data.suggested_mapping.utr_column || '');
-          setPdfAmountCol(pdRes.data.suggested_mapping.amount_column || '');
-          setPdfDateCol(pdRes.data.suggested_mapping.date_column || '');
-          setPdfDescCol(pdRes.data.suggested_mapping.description_column || '');
+
+        const pdPayloads = pdResults
+          .map((r) => r.data)
+          .filter((d): d is PDFExtractionResponse => Boolean(d));
+        if (pdPayloads.length > 0) {
+          const firstPd = pdPayloads[0];
+          const mergedHeaders = Array.from(
+            new Set(pdPayloads.flatMap((p) => p.headers))
+          );
+          const ocrConfValues = pdPayloads
+            .map((p) => p.mean_ocr_confidence)
+            .filter((v): v is number => v !== null);
+          const avgOcrConf =
+            ocrConfValues.length > 0
+              ? ocrConfValues.reduce((a, b) => a + b, 0) / ocrConfValues.length
+              : null;
+          const mergedPd: PDFExtractionResponse = {
+            ...firstPd,
+            page_count: pdPayloads.reduce((sum, p) => sum + p.page_count, 0),
+            ocr_used: pdPayloads.some((p) => p.ocr_used),
+            ocr_available: pdPayloads.every((p) => p.ocr_available),
+            needs_manual_verification: pdPayloads.some((p) => p.needs_manual_verification),
+            mean_ocr_confidence: avgOcrConf,
+            headers: mergedHeaders,
+            rows: pdPayloads.flatMap((p) => p.rows),
+            total_rows: pdPayloads.reduce((sum, p) => sum + p.total_rows, 0),
+            warnings: Array.from(new Set(pdPayloads.flatMap((p) => p.warnings))),
+            suggested_mapping: {
+              utr_column:
+                pdPayloads.find((p) => p.suggested_mapping.utr_column)?.suggested_mapping
+                  .utr_column ?? null,
+              amount_column:
+                pdPayloads.find((p) => p.suggested_mapping.amount_column)?.suggested_mapping
+                  .amount_column ?? null,
+              date_column:
+                pdPayloads.find((p) => p.suggested_mapping.date_column)?.suggested_mapping
+                  .date_column ?? null,
+              description_column:
+                pdPayloads.find((p) => p.suggested_mapping.description_column)
+                  ?.suggested_mapping.description_column ?? null,
+            },
+          };
+          setPdfExtract(mergedPd);
+          setPdfUtrCol(mergedPd.suggested_mapping.utr_column || '');
+          setPdfAmountCol(mergedPd.suggested_mapping.amount_column || '');
+          setPdfDateCol(mergedPd.suggested_mapping.date_column || '');
+          setPdfDescCol(mergedPd.suggested_mapping.description_column || '');
         }
       } catch (err) {
         const msg = extractApiErrorMessage(err);
@@ -240,7 +376,7 @@ export function NewReconciliationPage() {
         setExtracting(false);
       }
     },
-    [excelState, forceOcr, notify, pdfState, selectedSheet]
+    [excelFiles, forceOcr, notify, pdfFiles, selectedSheet]
   );
 
   const handleSheetChange = async (newSheet: string) => {
@@ -249,17 +385,25 @@ export function NewReconciliationPage() {
   };
 
   const handleExecuteReconciliation = async () => {
-    const exId = excelState?.uploadResponse?.file_id;
-    const pdId = pdfState?.uploadResponse?.file_id;
-    if (!exId || !pdId) return;
+    const exIds = excelFiles
+      .filter((f) => f.status === 'uploaded')
+      .map((f) => f.uploadResponse?.file_id)
+      .filter((id): id is string => Boolean(id));
+    const pdIds = pdfFiles
+      .filter((f) => f.status === 'uploaded')
+      .map((f) => f.uploadResponse?.file_id)
+      .filter((id): id is string => Boolean(id));
+    if (exIds.length === 0 || pdIds.length === 0) return;
 
     setRunning(true);
     setRunError(null);
     try {
       const res = await runReconciliation({
         session_id: sessionId,
-        excel_file_id: exId,
-        pdf_file_id: pdId,
+        excel_file_id: exIds[0],
+        pdf_file_id: pdIds[0],
+        excel_file_ids: exIds,
+        pdf_file_ids: pdIds,
         job_name: jobName.trim() || null,
         excel_mapping: {
           sheet_name: selectedSheet || null,
@@ -303,7 +447,10 @@ export function NewReconciliationPage() {
   };
 
   const bothUploaded =
-    excelState?.status === 'uploaded' && pdfState?.status === 'uploaded';
+    excelFiles.some((f) => f.status === 'uploaded') &&
+    pdfFiles.some((f) => f.status === 'uploaded') &&
+    !excelFiles.some((f) => f.status === 'uploading') &&
+    !pdfFiles.some((f) => f.status === 'uploading');
   const mappingValid = Boolean(
     excelUtrCol && excelAmountCol && pdfUtrCol && pdfAmountCol
   );
@@ -480,17 +627,18 @@ export function NewReconciliationPage() {
                   acceptedExtensions={ALL_SUPPORTED_EXTENSIONS}
                   acceptAttr={ALL_SUPPORTED_ACCEPT}
                   maxSizeMb={capabilities?.max_upload_size_mb}
-                  state={excelState}
-                  onSelectFile={(file) =>
-                    void performUpload(file, 'excel', setExcelState)
+                  files={excelFiles}
+                  onSelectFiles={(files) =>
+                    void performBatchUpload(files, 'excel', setExcelFiles)
                   }
-                  onRetry={() => {
-                    if (excelState) {
-                      void performUpload(excelState.file, 'excel', setExcelState);
+                  onRetry={(idx) => {
+                    const target = excelFiles[idx];
+                    if (target) {
+                      void uploadSingleFile(target.file, 'excel', setExcelFiles);
                     }
                   }}
-                  onRemove={() =>
-                    void handleRemoveFile(excelState, setExcelState, () =>
+                  onRemove={(idx) =>
+                    void handleRemoveFile(idx, excelFiles, setExcelFiles, () =>
                       setExcelExtract(null)
                     )
                   }
@@ -502,17 +650,18 @@ export function NewReconciliationPage() {
                   acceptedExtensions={ALL_SUPPORTED_EXTENSIONS}
                   acceptAttr={ALL_SUPPORTED_ACCEPT}
                   maxSizeMb={capabilities?.max_upload_size_mb}
-                  state={pdfState}
-                  onSelectFile={(file) =>
-                    void performUpload(file, 'pdf', setPdfState)
+                  files={pdfFiles}
+                  onSelectFiles={(files) =>
+                    void performBatchUpload(files, 'pdf', setPdfFiles)
                   }
-                  onRetry={() => {
-                    if (pdfState) {
-                      void performUpload(pdfState.file, 'pdf', setPdfState);
+                  onRetry={(idx) => {
+                    const target = pdfFiles[idx];
+                    if (target) {
+                      void uploadSingleFile(target.file, 'pdf', setPdfFiles);
                     }
                   }}
-                  onRemove={() =>
-                    void handleRemoveFile(pdfState, setPdfState, () =>
+                  onRemove={(idx) =>
+                    void handleRemoveFile(idx, pdfFiles, setPdfFiles, () =>
                       setPdfExtract(null)
                     )
                   }
@@ -905,9 +1054,13 @@ export function NewReconciliationPage() {
                   </h3>
                   <dl className="space-y-2">
                     <div className="flex justify-between gap-2 border-b border-slate-200 pb-1.5">
-                      <dt className="text-slate-500">Excel File</dt>
-                      <dd className="font-medium text-navy-900">
-                        {excelState?.uploadResponse?.sanitized_filename} ({selectedSheet})
+                      <dt className="text-slate-500">Excel File(s)</dt>
+                      <dd className="text-right font-medium text-navy-900">
+                        {excelFiles
+                          .filter((f) => f.status === 'uploaded')
+                          .map((f) => f.uploadResponse?.sanitized_filename || f.file.name)
+                          .join(', ')}{' '}
+                        ({selectedSheet})
                       </dd>
                     </div>
                     <div className="flex justify-between gap-2 border-b border-slate-200 pb-1.5">
@@ -917,9 +1070,12 @@ export function NewReconciliationPage() {
                       </dd>
                     </div>
                     <div className="flex justify-between gap-2 border-b border-slate-200 pb-1.5">
-                      <dt className="text-slate-500">PDF File</dt>
-                      <dd className="font-medium text-navy-900">
-                        {pdfState?.uploadResponse?.sanitized_filename}
+                      <dt className="text-slate-500">PDF File(s)</dt>
+                      <dd className="text-right font-medium text-navy-900">
+                        {pdfFiles
+                          .filter((f) => f.status === 'uploaded')
+                          .map((f) => f.uploadResponse?.sanitized_filename || f.file.name)
+                          .join(', ')}
                       </dd>
                     </div>
                     <div className="flex justify-between gap-2 border-b border-slate-200 pb-1.5">
