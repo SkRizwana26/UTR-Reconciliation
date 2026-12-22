@@ -2,11 +2,11 @@ import axios, { AxiosError } from 'axios';
 import type { ApiResponse } from '@/types/api';
 
 const baseURL =
-  import.meta.env.VITE_API_BASE_URL?.trim() || 'http://127.0.0.1:8001/api/v1';
+  import.meta.env.VITE_API_BASE_URL?.trim() || '/api/v1';
 
 export const apiClient = axios.create({
   baseURL,
-  timeout: 15000,
+  timeout: 60000,
   headers: {
     Accept: 'application/json',
   },

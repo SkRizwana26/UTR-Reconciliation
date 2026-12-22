@@ -2,7 +2,7 @@
 
 import csv
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import io
 import threading
 from uuid import uuid4
@@ -12,9 +12,14 @@ from openpyxl.formatting.rule import CellIsRule
 from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
 import pymupdf
+from sqlalchemy import delete, select
+from sqlalchemy.orm import Session
 
+from app.core.config import Settings, get_settings
+from app.db.neon import EphemeralReportRow, ensure_ephemeral_schema, get_engine
 from app.reconciliation.engine import ReconciledTransactionGroup, ReconciliationEngineResult
 from app.schemas.reports import ReportFormat, ReportScope
+from app.services.session_store import should_use_neon_ephemeral
 from app.utils.normalization import format_decimal
 
 CURRENCY_FMT = "#,##0.00"
@@ -43,26 +48,110 @@ class GeneratedReport:
 
 
 class ReportStore:
-    """Thread-safe ephemeral store for generated report downloads."""
+    """Ephemeral store for generated report downloads (Neon TTL on serverless, in-memory locally)."""
 
     def __init__(self) -> None:
         self._lock = threading.RLock()
         self._reports: dict[str, GeneratedReport] = {}
 
-    def save(self, report: GeneratedReport) -> GeneratedReport:
+    @staticmethod
+    def _resolve_settings(settings: Settings | None) -> Settings:
+        return settings if settings is not None else get_settings()
+
+    @staticmethod
+    def _ensure_aware(dt: datetime) -> datetime:
+        return dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt
+
+    def save(self, report: GeneratedReport, settings: Settings | None = None) -> GeneratedReport:
+        cfg = self._resolve_settings(settings)
+        if should_use_neon_ephemeral(cfg):
+            engine = get_engine(cfg.database_url)
+            ensure_ephemeral_schema(engine)
+            expires_at = datetime.now(timezone.utc) + timedelta(minutes=cfg.retention_minutes)
+            with Session(engine) as db:
+                db.add(
+                    EphemeralReportRow(
+                        report_id=report.report_id,
+                        job_id=report.job_id,
+                        format=report.format.value,
+                        scope=report.scope.value,
+                        filename=report.filename,
+                        content_type=report.content_type,
+                        content=report.content,
+                        generated_at=report.generated_at,
+                        expires_at=expires_at,
+                    )
+                )
+                db.commit()
+            return report
+
         with self._lock:
             self._reports[report.report_id] = report
             return report
 
-    def get(self, report_id: str) -> GeneratedReport | None:
+    def get(self, report_id: str, settings: Settings | None = None) -> GeneratedReport | None:
+        cfg = self._resolve_settings(settings)
+        if should_use_neon_ephemeral(cfg):
+            engine = get_engine(cfg.database_url)
+            ensure_ephemeral_schema(engine)
+            now = datetime.now(timezone.utc)
+            with Session(engine) as db:
+                row = db.get(EphemeralReportRow, report_id)
+                if row is None or self._ensure_aware(row.expires_at) < now:
+                    return None
+                return GeneratedReport(
+                    report_id=row.report_id,
+                    job_id=row.job_id,
+                    format=ReportFormat(row.format),
+                    scope=ReportScope(row.scope),
+                    filename=row.filename,
+                    content_type=row.content_type,
+                    content=row.content,
+                    generated_at=self._ensure_aware(row.generated_at),
+                )
+
         with self._lock:
             return self._reports.get(report_id)
 
-    def list_all(self) -> list[GeneratedReport]:
+    def list_all(self, settings: Settings | None = None) -> list[GeneratedReport]:
+        cfg = self._resolve_settings(settings)
+        if should_use_neon_ephemeral(cfg):
+            engine = get_engine(cfg.database_url)
+            ensure_ephemeral_schema(engine)
+            now = datetime.now(timezone.utc)
+            with Session(engine) as db:
+                rows = db.execute(
+                    select(EphemeralReportRow)
+                    .where(EphemeralReportRow.expires_at >= now)
+                    .order_by(EphemeralReportRow.generated_at.desc())
+                ).scalars().all()
+                return [
+                    GeneratedReport(
+                        report_id=row.report_id,
+                        job_id=row.job_id,
+                        format=ReportFormat(row.format),
+                        scope=ReportScope(row.scope),
+                        filename=row.filename,
+                        content_type=row.content_type,
+                        content=row.content,
+                        generated_at=self._ensure_aware(row.generated_at),
+                    )
+                    for row in rows
+                ]
+
         with self._lock:
             return sorted(self._reports.values(), key=lambda r: r.generated_at, reverse=True)
 
-    def delete_for_job(self, job_id: str) -> None:
+    def delete_for_job(self, job_id: str, settings: Settings | None = None) -> None:
+        cfg = self._resolve_settings(settings)
+        if should_use_neon_ephemeral(cfg):
+            engine = get_engine(cfg.database_url)
+            ensure_ephemeral_schema(engine)
+            with Session(engine) as db:
+                db.execute(delete(EphemeralReportRow).where(EphemeralReportRow.job_id == job_id))
+                db.commit()
+            return
+
         with self._lock:
             to_delete = [rid for rid, r in self._reports.items() if r.job_id == job_id]
             for rid in to_delete:
@@ -540,6 +629,7 @@ def generate_reconciliation_report(
     excel_filename: str | None = None,
     pdf_filename: str | None = None,
     reconciliation_date: str | None = None,
+    settings: Settings | None = None,
 ) -> GeneratedReport:
     """Create a real XLSX (6-sheet), CSV, or multi-page PDF export artifact."""
     _ = include_summary_sheet
@@ -582,4 +672,4 @@ def generate_reconciliation_report(
         content=content,
         generated_at=datetime.now(timezone.utc),
     )
-    return report_store.save(report)
+    return report_store.save(report, settings=settings)

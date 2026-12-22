@@ -1,6 +1,7 @@
 """Centralized environment-based configuration for the UTR Reconciliation API."""
 
 from functools import lru_cache
+import os
 from pathlib import Path
 import tempfile
 from typing import Literal
@@ -43,7 +44,11 @@ class Settings(BaseSettings):
     )
 
     # Security & upload limits
-    max_upload_size_mb: int = Field(default=25, ge=1, le=200)
+    max_upload_size_mb: int = Field(
+        default=4 if os.getenv("VERCEL") == "1" else 25,
+        ge=1,
+        le=200,
+    )
     allowed_excel_extensions: str = Field(default=".xlsx,.xls,.csv")
     allowed_pdf_extensions: str = Field(default=".pdf")
     allowed_image_extensions: str = Field(default=".png,.jpg,.jpeg,.tif,.tiff")
@@ -53,8 +58,9 @@ class Settings(BaseSettings):
     enable_persistent_storage: bool = Field(default=False)
     rate_limit_requests_per_minute: int = Field(default=120, ge=10, le=10000)
 
-    # Neon Serverless PostgreSQL (stores ONLY mismatched UTR numbers permanently)
+    # Neon Serverless PostgreSQL (permanent mismatched_utrs + optional ephemeral TTL state)
     database_url: str = Field(default="")
+    force_neon_ephemeral: bool = Field(default=False)
 
     # OCR settings (external Tesseract binary)
     tesseract_cmd: str = Field(default="")

@@ -12,6 +12,8 @@ xlrd>=2.0.1
 PyMuPDF>=1.24.10,<2.0.0
 pdfplumber>=0.11.4,<1.0.0
 pytesseract>=0.3.13
+rapidocr>=3.0.0,<4.0.0
+onnxruntime>=1.18.0,<2.0.0
 Pillow>=10.4.0
 
 # Database (Neon Serverless PostgreSQL - mismatched UTR numbers only)

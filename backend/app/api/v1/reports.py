@@ -33,7 +33,7 @@ async def list_reports(
             generated_at=r.generated_at,
             size_bytes=len(r.content),
         )
-        for r in report_store.list_all()
+        for r in report_store.list_all(settings=settings)
     ]
     return ApiResponse(
         success=True,
@@ -77,6 +77,7 @@ async def generate_report(
         excel_filename=sess.excel_filename,
         pdf_filename=sess.pdf_filename,
         reconciliation_date=sess.created_at.strftime("%Y-%m-%d %H:%M UTC"),
+        settings=settings,
     )
 
     return ApiResponse(
@@ -102,10 +103,11 @@ async def generate_report(
 async def download_report(
     report_id: str,
     session_id: str | None = Query(default=None, description="Optional owning session ID check"),
+    settings: Settings = Depends(get_settings),
 ) -> Response:
     """Stream the generated report file with strict ID validation and attachment headers."""
     safe_report_id = validate_file_id(report_id)
-    report = report_store.get(safe_report_id)
+    report = report_store.get(safe_report_id, settings=settings)
     if report is None:
         raise NotFoundError("Generated report not found or has expired.")
 

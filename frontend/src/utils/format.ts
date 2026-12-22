@@ -55,7 +55,8 @@ export function formatDateTime(iso: string | null | undefined): string {
   });
 }
 
-export const MAX_UPLOAD_SIZE_MB = Number(import.meta.env.VITE_MAX_UPLOAD_SIZE_MB) || 25;
+export const MAX_UPLOAD_SIZE_MB =
+  Number(import.meta.env.VITE_MAX_UPLOAD_SIZE_MB) || (import.meta.env.PROD ? 4 : 25);
 export const EXCEL_EXTENSIONS = ['.xlsx', '.xls', '.csv'] as const;
 export const PDF_EXTENSIONS = ['.pdf'] as const;
 export const ALL_SUPPORTED_EXTENSIONS = [

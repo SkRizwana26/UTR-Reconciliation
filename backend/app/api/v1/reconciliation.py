@@ -180,6 +180,7 @@ async def run_reconciliation(
     sess.pdf_filename = pdf_entry.sanitized_filename
     sess.status = ReconciliationStatus.COMPLETED.value
     sess.updated_at = datetime.now(timezone.utc)
+    session_store.save_session_result(sess, settings)
 
     # Persist AMOUNT_MISMATCH and MISSING_* UTR records (utr_number, transaction_date, amount_difference).
     # MATCHED UTRs are never saved.
@@ -437,7 +438,7 @@ async def delete_reconciliation_session(
 ) -> ApiResponse[dict]:
     """Immediately delete session data and remove its isolated temporary directory."""
     deleted = session_store.delete_session(session_id, settings)
-    report_store.delete_for_job(session_id)
+    report_store.delete_for_job(session_id, settings=settings)
     if not deleted:
         raise NotFoundError("Reconciliation session not found or already deleted.")
     return ApiResponse(

@@ -17,6 +17,8 @@ TRACKED_PACKAGES: tuple[str, ...] = (
     "PyMuPDF",
     "pdfplumber",
     "pytesseract",
+    "rapidocr",
+    "onnxruntime",
 )
 
 

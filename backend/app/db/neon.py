@@ -1,22 +1,26 @@
-"""SQLAlchemy PostgreSQL configuration for Neon Serverless (mismatched_utrs only).
+"""SQLAlchemy PostgreSQL configuration for Neon Serverless.
 
 Security & privacy invariants:
-- `DATABASE_URL` is loaded exclusively from `backend/.env` via `python-dotenv`
+- `DATABASE_URL` is loaded exclusively from environment / `backend/.env`
   and is NEVER hardcoded, logged, or exposed in API responses.
-- Table `mismatched_utrs` stores:
+- Table `mismatched_utrs` permanently stores mismatched/missing UTR records:
     - utr_number (TEXT, PRIMARY KEY)
     - transaction_date (TEXT, NULLABLE)
     - amount_difference (TEXT, NULLABLE)  -- PDF Amount - Excel Amount
-- Safe non-destructive migration preserves all existing rows.
+- Ephemeral TTL tables (`ephemeral_sessions`, `ephemeral_files`, `ephemeral_reports`)
+  enable stateless Vercel Python Serverless Functions to share active workflow
+  state within `RETENTION_MINUTES` (default 30 min) and purge expired records
+  automatically; uploaded file bytes are deleted immediately on cleanup.
 """
 
 from __future__ import annotations
 
+from datetime import datetime
 from pathlib import Path
 from threading import Lock
 
 from dotenv import load_dotenv
-from sqlalchemy import Engine, Text, create_engine, text
+from sqlalchemy import DateTime, Engine, Integer, LargeBinary, Text, create_engine, text
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 # Ensure backend/.env is loaded even if this module is imported standalone
@@ -42,9 +46,62 @@ class MismatchedUtr(Base):
     amount_difference: Mapped[str | None] = mapped_column(Text, nullable=True)
 
 
+class EphemeralSessionRow(Base):
+    """TTL-expiring reconciliation session state for serverless function instances."""
+
+    __tablename__ = "ephemeral_sessions"
+
+    session_id: Mapped[str] = mapped_column(Text, primary_key=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, index=True)
+    status: Mapped[str] = mapped_column(Text, nullable=False, default="created")
+    job_name: Mapped[str | None] = mapped_column(Text, nullable=True)
+    excel_filename: Mapped[str | None] = mapped_column(Text, nullable=True)
+    pdf_filename: Mapped[str | None] = mapped_column(Text, nullable=True)
+    mapping_summary_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    result_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+
+class EphemeralFileRow(Base):
+    """TTL-expiring uploaded source file bytes (deleted immediately on cleanup)."""
+
+    __tablename__ = "ephemeral_files"
+
+    file_id: Mapped[str] = mapped_column(Text, primary_key=True)
+    session_id: Mapped[str] = mapped_column(Text, nullable=False, index=True)
+    sanitized_filename: Mapped[str] = mapped_column(Text, nullable=False)
+    category: Mapped[str] = mapped_column(Text, nullable=False)
+    extension: Mapped[str] = mapped_column(Text, nullable=False)
+    mime_type: Mapped[str] = mapped_column(Text, nullable=False)
+    size_bytes: Mapped[int] = mapped_column(Integer, nullable=False)
+    payload: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
+    warnings_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
+    uploaded_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, index=True)
+
+
+class EphemeralReportRow(Base):
+    """TTL-expiring generated report bytes for cross-instance downloads."""
+
+    __tablename__ = "ephemeral_reports"
+
+    report_id: Mapped[str] = mapped_column(Text, primary_key=True)
+    job_id: Mapped[str] = mapped_column(Text, nullable=False, index=True)
+    format: Mapped[str] = mapped_column(Text, nullable=False)
+    scope: Mapped[str] = mapped_column(Text, nullable=False)
+    filename: Mapped[str] = mapped_column(Text, nullable=False)
+    content_type: Mapped[str] = mapped_column(Text, nullable=False)
+    content: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
+    generated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, index=True)
+
+
 _engine_lock = Lock()
 _cached_url: str | None = None
 _cached_engine: Engine | None = None
+_migrated_urls: set[str] = set()
+_ephemeral_migrated_urls: set[str] = set()
 
 
 def normalize_sqlalchemy_url(raw_url: str) -> str:
@@ -59,10 +116,34 @@ def normalize_sqlalchemy_url(raw_url: str) -> str:
 
 def run_mismatched_utrs_migration(engine: Engine) -> None:
     """Create `mismatched_utrs` and safely add new nullable columns without data loss."""
+    cache_key = str(engine.url)
+    with _engine_lock:
+        if cache_key in _migrated_urls:
+            return
     Base.metadata.create_all(bind=engine, tables=[MismatchedUtr.__table__])
     with engine.begin() as conn:
         for stmt in MIGRATION_STATEMENTS:
             conn.execute(text(stmt))
+    with _engine_lock:
+        _migrated_urls.add(cache_key)
+
+
+def ensure_ephemeral_schema(engine: Engine) -> None:
+    """Create ephemeral serverless TTL tables if missing (idempotent, cached per process)."""
+    cache_key = str(engine.url)
+    with _engine_lock:
+        if cache_key in _ephemeral_migrated_urls:
+            return
+    Base.metadata.create_all(
+        bind=engine,
+        tables=[
+            EphemeralSessionRow.__table__,
+            EphemeralFileRow.__table__,
+            EphemeralReportRow.__table__,
+        ],
+    )
+    with _engine_lock:
+        _ephemeral_migrated_urls.add(cache_key)
 
 
 def get_engine(database_url: str) -> Engine:
@@ -80,7 +161,9 @@ def get_engine(database_url: str) -> Engine:
             pool_size=2,
             max_overflow=3,
             pool_recycle=300,
-            connect_args={"connect_timeout": 10},
+            # prepare_threshold=None disables server-side prepared statements for
+            # Neon PgBouncer (-pooler) transaction pooling compatibility.
+            connect_args={"connect_timeout": 10, "prepare_threshold": None},
         )
         _cached_url = normalized
         return _cached_engine
@@ -94,3 +177,5 @@ def dispose_engine() -> None:
             _cached_engine.dispose()
             _cached_engine = None
             _cached_url = None
+            _migrated_urls.clear()
+            _ephemeral_migrated_urls.clear()

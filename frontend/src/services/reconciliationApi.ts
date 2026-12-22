@@ -109,7 +109,7 @@ export async function extractExcelFile(params: {
       limit: params.limit ?? 50,
       offset: params.offset ?? 0,
     },
-    { signal: params.signal }
+    { signal: params.signal, timeout: 120000 }
   );
   return data;
 }
@@ -131,7 +131,7 @@ export async function extractPdfFile(params: {
       limit: params.limit ?? 50,
       offset: params.offset ?? 0,
     },
-    { signal: params.signal }
+    { signal: params.signal, timeout: 120000 }
   );
   return data;
 }
@@ -143,7 +143,7 @@ export async function runReconciliation(
   const { data } = await apiClient.post<ApiResponse<ReconciliationSessionDetail>>(
     '/reconciliation/run',
     payload,
-    { signal, timeout: 60000 }
+    { signal, timeout: 120000 }
   );
   return data;
 }

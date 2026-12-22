@@ -2,9 +2,17 @@
 
 from collections import defaultdict, deque
 from contextlib import asynccontextmanager
+import os
+from pathlib import Path
+import sys
 import time
 from typing import AsyncIterator
 from uuid import uuid4
+
+# Ensure `backend/` is on sys.path when invoked from monorepo root or Vercel entrypoint
+_BACKEND_DIR = str(Path(__file__).resolve().parents[1])
+if _BACKEND_DIR not in sys.path:
+    sys.path.insert(0, _BACKEND_DIR)
 
 from fastapi import FastAPI, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
@@ -41,8 +49,9 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         removed,
     )
     yield
-    session_store.clear_all()
-    purge_expired_temp_files(settings)
+    if os.getenv("VERCEL") != "1":
+        session_store.clear_all()
+        purge_expired_temp_files(settings)
     dispose_engine()
     logger.info("Shutting down %s", settings.app_name)
 
