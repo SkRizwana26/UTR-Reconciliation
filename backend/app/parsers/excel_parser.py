@@ -185,7 +185,7 @@ def _process_raw_matrix(
             record[header] = val
         rows.append(record)
 
-    suggested_utr = detect_utr_column(headers)
+    suggested_utr = detect_utr_column(headers, rows=rows)
     suggested_amount = detect_amount_column(headers)
     suggested_date = detect_date_column(headers)
     suggested_desc = detect_description_column(headers)

@@ -508,6 +508,41 @@ def _build_xlsx(
     return buf.getvalue()
 
 
+def _group_dates(g: ReconciledTransactionGroup) -> str:
+    dates: list[str] = []
+    for r in g.excel_transactions + g.pdf_transactions:
+        if r.date and r.date.strip() and r.date.strip() not in dates:
+            dates.append(r.date.strip())
+    return ", ".join(dates) if dates else "-"
+
+
+def _group_sources(g: ReconciledTransactionGroup) -> str:
+    files: list[str] = []
+    for r in g.excel_transactions + g.pdf_transactions:
+        if r.source_filename and r.source_filename.strip() and r.source_filename.strip() not in files:
+            files.append(r.source_filename.strip())
+    return ", ".join(files) if files else "-"
+
+
+def _fit_text(text: str, max_width: float, fontsize: float, fontname: str = "helv") -> str:
+    """Truncate text smoothly with an ellipsis so it never overflows its PDF column."""
+    cleaned = " ".join(str(text or "").split())
+    if not cleaned:
+        return ""
+    if pymupdf.get_text_length(cleaned, fontname=fontname, fontsize=fontsize) <= max_width:
+        return cleaned
+    ellipsis = "..."
+    lo, hi = 0, len(cleaned)
+    while lo < hi:
+        mid = (lo + hi + 1) // 2
+        cand = cleaned[:mid] + ellipsis
+        if pymupdf.get_text_length(cand, fontname=fontname, fontsize=fontsize) <= max_width:
+            lo = mid
+        else:
+            hi = mid - 1
+    return (cleaned[:lo] + ellipsis) if lo > 0 else ""
+
+
 def _build_pdf(
     *,
     job_id: str,
@@ -517,122 +552,311 @@ def _build_pdf(
     pdf_filename: str | None,
     reconciliation_date: str,
 ) -> bytes:
-    """Generate a clean PDF report showing only Matched, Mismatched, and Missing UTRs."""
+    """Generate a multi-page Landscape PDF reconciliation report in exact audit order:
+
+    1. Amount Mismatch Records (Red)
+    2. Missing Transaction Records (Yellow/Amber: Missing in Excel, Missing in PDF, Missing RRN)
+    3. Matched Transactions (Green)
+    4. Duplicate Transactions (when present)
+    5. Summary
+    """
     _ = (excel_filename, pdf_filename)
     doc = pymupdf.open()
-    page = doc.new_page(width=595, height=842)
-    y = 66
+    page_w, page_h = 842.0, 595.0  # A4 Landscape
+    margin_x = 36.0
+    max_y = 542.0
+    page = doc.new_page(width=page_w, height=page_h)
+    y = 64.0
     timestamp_str = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+
+    COLOR_NAVY = (0.06, 0.09, 0.16)
+    COLOR_SLATE = (0.35, 0.40, 0.48)
+    COLOR_HEADER_BG = (0.06, 0.09, 0.16)
+    COLOR_WHITE = (1.0, 1.0, 1.0)
+    COLOR_RED = (0.65, 0.10, 0.10)
+    COLOR_RED_BG = (0.996, 0.918, 0.918)
+    COLOR_AMBER = (0.58, 0.36, 0.02)
+    COLOR_AMBER_BG = (0.996, 0.953, 0.780)
+    COLOR_GREEN = (0.06, 0.45, 0.22)
+    COLOR_GREEN_BG = (0.863, 0.988, 0.906)
+    COLOR_DUP_BG = (0.945, 0.961, 0.976)
 
     def new_page() -> None:
         nonlocal page, y
-        page = doc.new_page(width=595, height=842)
-        y = 66
+        page = doc.new_page(width=page_w, height=page_h)
+        y = 64.0
 
-    def write_line(
-        text: str,
-        size: float = 9.5,
-        color=(0.06, 0.09, 0.16),
-        bold: bool = False,
-        extra_gap: float = 4.0,
+    def draw_section_heading(label: str, accent_color=COLOR_NAVY) -> None:
+        nonlocal y
+        if y + 36.0 > max_y:
+            new_page()
+        page.insert_text((margin_x, y), label, fontsize=11, color=accent_color, fontname="hebo")
+        y += 5.0
+        page.draw_line((margin_x, y), (page_w - margin_x, y), color=accent_color, width=0.9)
+        y += 12.0
+
+    def draw_table_header(cols: list[tuple[str, float, float, str]]) -> None:
+        nonlocal y
+        row_h = 16.0
+        page.draw_rect(
+            pymupdf.Rect(margin_x, y - 11.0, page_w - margin_x, y + row_h - 11.0),
+            color=None,
+            fill=COLOR_HEADER_BG,
+        )
+        for label, x_pos, width, align in cols:
+            txt = _fit_text(label, width, 8.0, "hebo")
+            if align == "right":
+                tw = pymupdf.get_text_length(txt, fontname="hebo", fontsize=8.0)
+                page.insert_text((x_pos + width - tw, y), txt, fontsize=8.0, color=COLOR_WHITE, fontname="hebo")
+            else:
+                page.insert_text((x_pos, y), txt, fontsize=8.0, color=COLOR_WHITE, fontname="hebo")
+        y += row_h + 2.0
+
+    def draw_table_row(
+        cols: list[tuple[str, float, float, str]],
+        values: list[str],
+        *,
+        text_color=COLOR_NAVY,
+        fill_color=None,
+        repeat_header_title: str | None = None,
     ) -> None:
         nonlocal y
-        if y > 780:
+        row_h = 14.5
+        if y + row_h > max_y:
             new_page()
-        page.insert_text(
-            (40, y),
-            text[:108],
-            fontsize=size,
-            color=color,
-            fontname="hebo" if bold else "helv",
-        )
-        y += size + extra_gap
+            if repeat_header_title:
+                page.insert_text((margin_x, y), f"{repeat_header_title} (continued)", fontsize=9.5, color=COLOR_SLATE, fontname="hebo")
+                y += 14.0
+            draw_table_header(cols)
 
-    write_line(title, size=15, bold=True, extra_gap=4)
-    write_line(f"Date: {reconciliation_date}", size=8.5, color=(0.35, 0.4, 0.48), extra_gap=14)
+        if fill_color is not None:
+            page.draw_rect(
+                pymupdf.Rect(margin_x, y - 10.0, page_w - margin_x, y + row_h - 10.0),
+                color=None,
+                fill=fill_color,
+            )
+        for (_, x_pos, width, align), val in zip(cols, values):
+            txt = _fit_text(val, width, 8.0, "helv")
+            if align == "right":
+                tw = pymupdf.get_text_length(txt, fontname="helv", fontsize=8.0)
+                page.insert_text((x_pos + width - tw, y), txt, fontsize=8.0, color=text_color, fontname="helv")
+            else:
+                page.insert_text((x_pos, y), txt, fontsize=8.0, color=text_color, fontname="helv")
+        y += row_h
 
-    matched = [g for g in result.transactions if g.status == "MATCHED"]
+    # Title Block
+    page.insert_text((margin_x, y), title, fontsize=15, color=COLOR_NAVY, fontname="hebo")
+    y += 16.0
+    page.insert_text(
+        (margin_x, y),
+        f"Reconciliation Date: {reconciliation_date}   |   Generated: {timestamp_str}",
+        fontsize=8.5,
+        color=COLOR_SLATE,
+        fontname="helv",
+    )
+    y += 20.0
+
     mismatched = [g for g in result.transactions if g.status == "AMOUNT_MISMATCH"]
-    missing = [
-        g for g in result.transactions if g.status in {"MISSING_IN_EXCEL", "MISSING_IN_PDF"}
+    missing_all = [
+        g for g in result.transactions if g.status in {"MISSING_IN_EXCEL", "MISSING_IN_PDF", "MISSING_RRN"}
     ]
-    missing_rrn = [g for g in result.transactions if g.status == "MISSING_RRN"]
+    matched = [g for g in result.transactions if g.status == "MATCHED"]
+    duplicates = list(result.duplicates)
 
-    def write_two_col(heading: str, rows: list[tuple[str, str]]) -> None:
-        write_line(f"{heading} ({len(rows)})", size=11, bold=True, extra_gap=5)
-        if not rows:
-            write_line("None", size=9, color=(0.45, 0.5, 0.58), extra_gap=10)
-            return
-        write_line(f"{'UTR Number':<36} {'Amount':>16}", size=8.5, bold=True, color=(0.2, 0.25, 0.35))
-        for utr, amt in rows:
-            write_line(f"{utr[:34]:<36} {amt:>16}", size=8.5, extra_gap=3)
-        write_line("", size=4, extra_gap=6)
-
-    write_two_col(
-        "Matched UTRs",
-        [
-            (
-                g.utr_number,
-                format_decimal(g.excel_amount if g.excel_amount is not None else g.pdf_amount) or "-",
-            )
-            for g in matched
-        ],
-    )
-
-    write_line(f"Mismatched UTRs ({len(mismatched)})", size=11, bold=True, extra_gap=5)
+    # SECTION 1 - AMOUNT MISMATCH RECORDS (Red)
+    sec1_title = f"SECTION 1 - AMOUNT MISMATCH RECORDS ({len(mismatched)})"
+    draw_section_heading(sec1_title, COLOR_RED)
     if not mismatched:
-        write_line("None", size=9, color=(0.45, 0.5, 0.58), extra_gap=10)
+        page.insert_text((margin_x, y), "None — zero amount mismatches detected.", fontsize=9.0, color=COLOR_SLATE, fontname="helv")
+        y += 18.0
     else:
-        write_line(
-            f"{'UTR Number':<32} {'Excel Amount':>16} {'PDF Amount':>16}",
-            size=8.5,
-            bold=True,
-            color=(0.2, 0.25, 0.35),
-        )
+        cols_sec1 = [
+            ("UTR Number", 40.0, 120.0, "left"),
+            ("Excel Amt", 166.0, 82.0, "right"),
+            ("PDF Amt", 254.0, 82.0, "right"),
+            ("Diff (PDF-Ex)", 342.0, 82.0, "right"),
+            ("Date", 432.0, 84.0, "left"),
+            ("Source File(s)", 522.0, 174.0, "left"),
+            ("Status", 702.0, 96.0, "left"),
+        ]
+        draw_table_header(cols_sec1)
         for g in mismatched:
-            write_line(
-                f"{g.utr_number[:30]:<32} "
-                f"{(format_decimal(g.excel_amount) or '-'):>16} "
-                f"{(format_decimal(g.pdf_amount) or '-'):>16}",
-                size=8.5,
-                color=(0.65, 0.1, 0.1),
-                extra_gap=3,
+            draw_table_row(
+                cols_sec1,
+                [
+                    g.utr_number,
+                    format_decimal(g.excel_amount) or "-",
+                    format_decimal(g.pdf_amount) or "-",
+                    format_decimal(g.difference) or "-",
+                    _group_dates(g),
+                    _group_sources(g),
+                    "AMOUNT MISMATCH",
+                ],
+                text_color=COLOR_RED,
+                fill_color=COLOR_RED_BG,
+                repeat_header_title=sec1_title,
             )
-        write_line("", size=4, extra_gap=6)
+        y += 10.0
 
-    write_two_col(
-        "Missing UTRs",
-        [
-            (
-                g.utr_number,
-                format_decimal(g.pdf_amount if g.status == "MISSING_IN_EXCEL" else g.excel_amount) or "-",
+    # SECTION 2 - MISSING TRANSACTION RECORDS (Yellow / Amber)
+    sec2_title = f"SECTION 2 - MISSING TRANSACTION RECORDS ({len(missing_all)})"
+    draw_section_heading(sec2_title, COLOR_AMBER)
+    if not missing_all:
+        page.insert_text((margin_x, y), "None — no missing transactions detected.", fontsize=9.0, color=COLOR_SLATE, fontname="helv")
+        y += 18.0
+    else:
+        cols_sec2 = [
+            ("UTR / RRN", 40.0, 120.0, "left"),
+            ("Missing Status & Source", 166.0, 185.0, "left"),
+            ("Amount", 357.0, 86.0, "right"),
+            ("Date", 451.0, 84.0, "left"),
+            ("Source File(s)", 541.0, 150.0, "left"),
+            ("Notes", 697.0, 102.0, "left"),
+        ]
+        draw_table_header(cols_sec2)
+        for g in missing_all:
+            if g.status == "MISSING_IN_EXCEL":
+                status_label = "Missing in Excel (Bank Only)"
+                amt_val = format_decimal(g.pdf_amount) or "-"
+                utr_label = g.utr_number or "-"
+            elif g.status == "MISSING_IN_PDF":
+                status_label = "Missing in PDF (Ledger Only)"
+                amt_val = format_decimal(g.excel_amount) or "-"
+                utr_label = g.utr_number or "-"
+            else:
+                src_side = "Bank" if g.pdf_count > 0 else "Ledger"
+                status_label = f"Missing RRN ({src_side})"
+                amt_val = format_decimal(g.pdf_amount if g.pdf_amount is not None else g.excel_amount) or "-"
+                utr_label = "(Missing RRN)"
+
+            draw_table_row(
+                cols_sec2,
+                [
+                    utr_label,
+                    status_label,
+                    amt_val,
+                    _group_dates(g),
+                    _group_sources(g),
+                    " ".join(g.notes) if g.notes else "-",
+                ],
+                text_color=COLOR_AMBER,
+                fill_color=COLOR_AMBER_BG,
+                repeat_header_title=sec2_title,
             )
-            for g in missing
-        ],
-    )
+        y += 10.0
 
-    if missing_rrn:
-        write_two_col(
-            "Missing RRN",
-            [
-                (
-                    g.notes[0][:34] if g.notes else "(Empty RRN)",
-                    format_decimal(g.pdf_amount if g.pdf_amount is not None else g.excel_amount) or "-",
-                )
-                for g in missing_rrn
-            ],
+    # SECTION 3 - MATCHED TRANSACTIONS (Green)
+    sec3_title = f"SECTION 3 - MATCHED TRANSACTIONS ({len(matched)})"
+    draw_section_heading(sec3_title, COLOR_GREEN)
+    if not matched:
+        page.insert_text((margin_x, y), "None", fontsize=9.0, color=COLOR_SLATE, fontname="helv")
+        y += 18.0
+    else:
+        cols_sec3 = [
+            ("UTR Number", 40.0, 130.0, "left"),
+            ("Excel Amt", 176.0, 90.0, "right"),
+            ("PDF Amt", 272.0, 90.0, "right"),
+            ("Date", 372.0, 92.0, "left"),
+            ("Source File(s)", 470.0, 224.0, "left"),
+            ("Status", 702.0, 96.0, "left"),
+        ]
+        draw_table_header(cols_sec3)
+        for g in matched:
+            draw_table_row(
+                cols_sec3,
+                [
+                    g.utr_number,
+                    format_decimal(g.excel_amount) or "-",
+                    format_decimal(g.pdf_amount) or "-",
+                    _group_dates(g),
+                    _group_sources(g),
+                    "MATCHED",
+                ],
+                text_color=COLOR_GREEN,
+                fill_color=COLOR_GREEN_BG,
+                repeat_header_title=sec3_title,
+            )
+        y += 10.0
+
+    # SECTION 4 - DUPLICATE TRANSACTIONS (only if duplicates exist)
+    if duplicates:
+        sec4_title = f"SECTION 4 - DUPLICATE TRANSACTIONS ({len(duplicates)})"
+        draw_section_heading(sec4_title, COLOR_NAVY)
+        cols_sec4 = [
+            ("UTR Number", 40.0, 140.0, "left"),
+            ("Excel # / Total", 186.0, 120.0, "right"),
+            ("PDF # / Total", 312.0, 120.0, "right"),
+            ("Source File(s)", 442.0, 210.0, "left"),
+            ("Review", 658.0, 140.0, "left"),
+        ]
+        draw_table_header(cols_sec4)
+        for d in duplicates:
+            files: list[str] = []
+            for r in d.excel_transactions + d.pdf_transactions:
+                if r.source_filename and r.source_filename not in files:
+                    files.append(r.source_filename)
+            draw_table_row(
+                cols_sec4,
+                [
+                    d.utr_number,
+                    f"{d.excel_count} / {format_decimal(d.excel_total) or '0.00'}",
+                    f"{d.pdf_count} / {format_decimal(d.pdf_total) or '0.00'}",
+                    ", ".join(files) if files else "-",
+                    "Manual Review" if d.needs_manual_review else "Aggregated",
+                ],
+                text_color=COLOR_NAVY,
+                fill_color=COLOR_DUP_BG,
+                repeat_header_title=sec4_title,
+            )
+        y += 10.0
+
+    # SECTION 5 - SUMMARY
+    s = result.summary
+    sec5_title = "SECTION 5 - SUMMARY"
+    draw_section_heading(sec5_title, COLOR_NAVY)
+    cols_sec5 = [
+        ("Metric", 40.0, 360.0, "left"),
+        ("Value", 408.0, 220.0, "right"),
+    ]
+    draw_table_header(cols_sec5)
+    summary_items = [
+        ("Total Excel Records", str(s.total_excel_records), COLOR_NAVY),
+        ("Total Bank (PDF) Records", str(s.total_pdf_records), COLOR_NAVY),
+        ("Total Matched Records", str(s.matched_count), COLOR_GREEN),
+        ("Total Amount Mismatches", str(s.amount_mismatch_count), COLOR_RED if s.amount_mismatch_count > 0 else COLOR_NAVY),
+        ("Total Missing in Excel", str(s.missing_in_excel_count), COLOR_AMBER if s.missing_in_excel_count > 0 else COLOR_NAVY),
+        ("Total Missing in PDF", str(s.missing_in_pdf_count), COLOR_AMBER if s.missing_in_pdf_count > 0 else COLOR_NAVY),
+        ("Total Missing RRN", str(s.missing_rrn_count), COLOR_AMBER if s.missing_rrn_count > 0 else COLOR_NAVY),
+        (
+            "Total Duplicate UTRs",
+            f"{s.duplicate_utr_excel_count + s.duplicate_utr_pdf_count} (Excel: {s.duplicate_utr_excel_count}, PDF: {s.duplicate_utr_pdf_count})",
+            COLOR_NAVY,
+        ),
+        ("Total Discrepancy Amount", format_decimal(s.total_absolute_discrepancy) or "0.00", COLOR_NAVY),
+        (
+            "Net Variance (Matched UTRs: PDF - Excel)",
+            format_decimal(s.net_variance) or "0.00",
+            COLOR_GREEN if s.net_variance == 0 else COLOR_RED,
+        ),
+    ]
+    for label, val, txt_col in summary_items:
+        draw_table_row(
+            cols_sec5,
+            [label, val],
+            text_color=txt_col,
+            repeat_header_title=sec5_title,
         )
 
     # Stamp clean header and footer on every page
     total_pages = doc.page_count
     for idx in range(total_pages):
         p = doc[idx]
-        p.draw_line((40, 42), (555, 42), color=(0.8, 0.84, 0.88), width=0.6)
-        p.insert_text((40, 34), "UTR RECONCILIATION REPORT", fontsize=7.5, color=(0.4, 0.45, 0.52), fontname="hebo")
-        p.insert_text((455, 34), f"ID: {job_id[:8]}", fontsize=7.5, color=(0.4, 0.45, 0.52))
-        p.draw_line((40, 800), (555, 800), color=(0.8, 0.84, 0.88), width=0.6)
-        p.insert_text((40, 814), f"Generated: {timestamp_str}", fontsize=7.5, color=(0.4, 0.45, 0.52))
-        p.insert_text((495, 814), f"Page {idx + 1} of {total_pages}", fontsize=7.5, color=(0.4, 0.45, 0.52))
+        p.draw_line((margin_x, 42), (page_w - margin_x, 42), color=(0.8, 0.84, 0.88), width=0.6)
+        p.insert_text((margin_x, 34), "UTR RECONCILIATION REPORT", fontsize=7.5, color=(0.4, 0.45, 0.52), fontname="hebo")
+        p.insert_text((page_w - margin_x - 80, 34), f"ID: {job_id[:8]}", fontsize=7.5, color=(0.4, 0.45, 0.52))
+        p.draw_line((margin_x, page_h - 36), (page_w - margin_x, page_h - 36), color=(0.8, 0.84, 0.88), width=0.6)
+        p.insert_text((margin_x, page_h - 22), f"Generated: {timestamp_str}", fontsize=7.5, color=(0.4, 0.45, 0.52))
+        p.insert_text((page_w - margin_x - 75, page_h - 22), f"Page {idx + 1} of {total_pages}", fontsize=7.5, color=(0.4, 0.45, 0.52))
 
     data = doc.tobytes()
     doc.close()

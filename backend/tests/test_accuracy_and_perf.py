@@ -166,9 +166,16 @@ def test_six_sheet_xlsx_and_multipage_pdf_reports_and_auth_check():
     doc = pymupdf.open(stream=pdf_rep.content, filetype="pdf")
     assert doc.page_count >= 2
     full_text = "\n".join(p.get_text("text") for p in doc)
-    assert "Matched UTRs" in full_text
-    assert "Mismatched UTRs" in full_text
-    assert "Missing UTRs" in full_text
+    assert "SECTION 1 - AMOUNT MISMATCH RECORDS" in full_text
+    assert "SECTION 2 - MISSING TRANSACTION RECORDS" in full_text
+    assert "SECTION 3 - MATCHED TRANSACTIONS" in full_text
+    assert "SECTION 5 - SUMMARY" in full_text
+    assert (
+        full_text.index("SECTION 1 - AMOUNT MISMATCH RECORDS")
+        < full_text.index("SECTION 2 - MISSING TRANSACTION RECORDS")
+        < full_text.index("SECTION 3 - MATCHED TRANSACTIONS")
+        < full_text.index("SECTION 5 - SUMMARY")
+    )
     assert "Executive Summary" not in full_text
     assert "Financial Variance" not in full_text
     assert "Partial Payments" not in full_text

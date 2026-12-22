@@ -190,7 +190,7 @@ def as_excel_result(
         columns=_build_profiles(headers, rows),
         rows=rows,
         total_rows=len(rows),
-        suggested_utr_column=detect_utr_column(headers),
+        suggested_utr_column=detect_utr_column(headers, rows=rows),
         suggested_amount_column=detect_amount_column(headers),
         suggested_date_column=detect_date_column(headers),
         suggested_description_column=detect_description_column(headers),
@@ -211,7 +211,7 @@ def as_pdf_result(
     needs_manual_verification: bool = False,
 ) -> PDFExtractionResult:
     """Wrap parsed image/text/excel rows in `PDFExtractionResult` for the second upload slot."""
-    utr_col = detect_utr_column(headers)
+    utr_col = detect_utr_column(headers, rows=rows)
     amt_col = detect_amount_column(headers)
     return PDFExtractionResult(
         page_count=1,

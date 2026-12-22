@@ -158,6 +158,7 @@ def test_pdf_all_valid_rrns_and_missing_rrns_not_merged(tmp_path: Path) -> None:
     with pymupdf.open(stream=pdf_bytes, filetype="pdf") as out_pdf:
         pdf_text = "\n".join(page.get_text("text") for page in out_pdf)
     assert "Missing RRN" in pdf_text
+    assert "SECTION 2 - MISSING TRANSACTION RECORDS" in pdf_text
 
 
 def test_multiple_uploaded_pdfs_consolidated(tmp_path: Path) -> None:

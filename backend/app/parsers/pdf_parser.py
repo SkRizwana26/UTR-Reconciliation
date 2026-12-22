@@ -24,6 +24,7 @@ from app.utils.normalization import (
     detect_date_column,
     detect_description_column,
     detect_utr_column,
+    extract_universal_utr,
     normalize_amount,
     normalize_header_key,
     normalize_utr,
@@ -473,15 +474,19 @@ def _extract_semi_structured_lines(
             amount_matches = _AMOUNT_TOKEN_RE.findall(stripped)
             if not amount_matches:
                 continue
-            # Prefer a token containing both letters & digits or >=12 digits
-            candidates = _UTR_LINE_TOKEN_RE.findall(stripped)
+            # Prefer universal 12-digit UTR extraction first, then alphanumeric UTR token fallback
             utr_candidate: str | None = None
-            for tok in candidates:
-                has_alpha = any(c.isalpha() for c in tok)
-                has_digit = any(c.isdigit() for c in tok)
-                if (has_alpha and has_digit) or (tok.isdigit() and len(tok) >= 12):
-                    utr_candidate = tok
-                    break
+            univ = extract_universal_utr(stripped)
+            if univ.valid and univ.normalized and len(univ.normalized) == 12 and univ.normalized.isdigit():
+                utr_candidate = univ.normalized
+            else:
+                candidates = _UTR_LINE_TOKEN_RE.findall(stripped)
+                for tok in candidates:
+                    has_alpha = any(c.isalpha() for c in tok)
+                    has_digit = any(c.isdigit() for c in tok)
+                    if (has_alpha and has_digit) or (tok.isdigit() and len(tok) >= 12):
+                        utr_candidate = tok
+                        break
             if not utr_candidate:
                 continue
 
@@ -700,7 +705,7 @@ class BankPDFParser(BaseDocumentParser):
                         "Review the extracted text and supply manual mapping."
                     )
 
-        suggested_utr = detect_utr_column(final_headers) if final_headers else None
+        suggested_utr = detect_utr_column(final_headers, rows=final_rows) if final_headers else None
         suggested_amount = detect_amount_column(final_headers) if final_headers else None
         suggested_date = detect_date_column(final_headers) if final_headers else None
         suggested_desc = detect_description_column(final_headers) if final_headers else None
@@ -728,6 +733,8 @@ class BankPDFParser(BaseDocumentParser):
                         norm_u = normalize_utr(raw_utr)
                         if norm_u.valid:
                             valid_cnt += 1
+                        else:
+                            missing_cnt += 1
                 pm.valid_rrn_count = valid_cnt
                 pm.missing_rrn_count = missing_cnt
                 if missing_cnt > 0:

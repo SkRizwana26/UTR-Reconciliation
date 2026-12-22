@@ -95,11 +95,13 @@ DESCRIPTION_COLUMN_ALIASES: tuple[str, ...] = (
 
 @dataclass(frozen=True)
 class NormalizedUTR:
-    """Result of normalizing a raw UTR value."""
+    """Result of normalizing or extracting a raw UTR value."""
 
     raw: str
     normalized: str | None
     valid: bool
+    ambiguous: bool = False
+    candidates: tuple[str, ...] = ()
     warning: str | None = None
     error: str | None = None
 
@@ -150,13 +152,53 @@ def raw_cell_to_str(value: Any) -> tuple[str, str | None]:
     return str(value).strip(), None
 
 
-def normalize_utr(
+_TWELVE_DIGIT_RE = re.compile(r"(?<!\d)(\d{12})(?!\d)")
+_DIRECT_MODE_UTR_RE = re.compile(
+    r"(?:^|[\s/\\|,:;*_-])"
+    r"(?:UPI(?:[-_ ]?(?:CR|DR))?|IMPS|NEFT|RTGS|BBPS|NACH|AEPS|UTR|RRN)"
+    r"\s*(?:[-/:|\\*.\s]+|(?:CR|DR|P2A|P2M|IN|OUT|[A-Z]{4}0[A-Z0-9]{6})\s*[-/:|\\*.\s]+)+"
+    r"(\d{12})(?=$|[\s/\\|,:;*_-])",
+    re.IGNORECASE,
+)
+_VPA_TOKEN_RE = re.compile(r"[^\s/\\|,:;*]*@[^\s/\\|,:;*]*")
+_EXCLUDED_CONTEXT_RE = re.compile(
+    r"(?:"
+    r"\b(?:mob(?:ile)?|ph(?:one)?|tel|contact|whatsapp|a/?c(?:\s*no\.?)?|ac|acct(?:\s*no\.?)?|account(?:\s*no\.?)?|card(?:\s*no\.?)?|dt|date)\s*[:#\-/.*\s]*$"
+    r"|\+91\s*[- ]?$"
+    r"|(?:₹|INR|Rs\.?)\s*$"
+    r")",
+    re.IGNORECASE,
+)
+_NARRATION_MARKER_RE = re.compile(r"[\s/\\|*@#$;:,]")
+_DATE_ONLY_RE = re.compile(r"^(?:\d{2}[-/]\d{2}[-/]\d{2,4}|\d{4}[-/]\d{2}[-/]\d{2})$")
+_GROUPED_12_DIGIT_RE = re.compile(r"^\d+(?:[\s-]+\d+)+$")
+
+
+def _is_excluded_utr_span(text: str, start: int, end: int) -> bool:
+    """Return True if a 12-digit match sits inside a VPA, mobile, account, date, or amount."""
+    for m in _VPA_TOKEN_RE.finditer(text):
+        if start >= m.start() and end <= m.end():
+            return True
+    prefix_window = text[max(0, start - 28) : start]
+    if _EXCLUDED_CONTEXT_RE.search(prefix_window):
+        return True
+    # Exclude decimal amounts like 123456789012.00 or 123456789012.50
+    if end < len(text) and text[end] == "." and end + 1 < len(text) and text[end + 1].isdigit():
+        return True
+    return False
+
+
+def extract_universal_utr(
     value: Any,
     *,
     strip_separators: bool = True,
     case_sensitive: bool = False,
 ) -> NormalizedUTR:
-    """Normalize a UTR identifier while preserving leading zeros and full length."""
+    """Extract a valid 12-digit UTR/RRN from any bank narration or normalize a standalone UTR.
+
+    Handles UPI-CR/UPI-DR/UPI/IMPS/NEFT/RTGS/UTR/RRN narrations, preserves leading zeros,
+    excludes mobile/account/VPA/date/amount numbers, and flags ambiguous or missing UTRs.
+    """
     raw_str, conversion_warning = raw_cell_to_str(value)
     trimmed = _WHITESPACE_RE.sub(" ", raw_str).strip()
 
@@ -174,13 +216,98 @@ def normalize_utr(
             "UTR appears to be formatted in scientific notation; original digits may "
             "be corrupted in the source file. Verify manually."
         )
+        return NormalizedUTR(
+            raw=raw_str,
+            normalized=trimmed if case_sensitive else trimmed.upper(),
+            valid=True,
+            warning=warning,
+        )
 
-    normalized = trimmed
-    if strip_separators and not _SCIENTIFIC_NOTATION_RE.match(trimmed):
-        normalized = _UTR_SEPARATORS_RE.sub("", normalized)
-    else:
-        normalized = _WHITESPACE_RE.sub("", normalized)
+    # Grouped 12-digit standalone cell like "8541 4716 0007" or "8541-4716-0007"
+    if _GROUPED_12_DIGIT_RE.match(trimmed):
+        digits_only = re.sub(r"[\s-]+", "", trimmed)
+        if len(digits_only) == 12 and digits_only.isdigit():
+            return NormalizedUTR(
+                raw=raw_str,
+                normalized=digits_only,
+                valid=True,
+                warning=warning,
+            )
 
+    # Context-matched 12-digit UTRs (UPI-CR, IMPS, NEFT, RTGS, RRN, UTR, etc.)
+    context_candidates: list[str] = []
+    for m in _DIRECT_MODE_UTR_RE.finditer(trimmed):
+        s, e = m.span(1)
+        if not _is_excluded_utr_span(trimmed, s, e):
+            context_candidates.append(m.group(1))
+    unique_context = tuple(dict.fromkeys(context_candidates))
+    if len(unique_context) == 1:
+        return NormalizedUTR(
+            raw=raw_str,
+            normalized=unique_context[0],
+            valid=True,
+            candidates=unique_context,
+            warning=warning,
+        )
+    if len(unique_context) > 1:
+        return NormalizedUTR(
+            raw=raw_str,
+            normalized=None,
+            valid=False,
+            ambiguous=True,
+            candidates=unique_context,
+            warning=f"Ambiguous UTR: multiple 12-digit transaction references found ({', '.join(unique_context)}).",
+            error=f"Ambiguous UTR: multiple 12-digit candidates ({', '.join(unique_context)}).",
+        )
+
+    # All non-excluded standalone 12-digit sequences in the text
+    all_candidates: list[str] = []
+    for m in _TWELVE_DIGIT_RE.finditer(trimmed):
+        s, e = m.span(1)
+        if not _is_excluded_utr_span(trimmed, s, e):
+            all_candidates.append(m.group(1))
+    unique_all = tuple(dict.fromkeys(all_candidates))
+    if len(unique_all) == 1:
+        return NormalizedUTR(
+            raw=raw_str,
+            normalized=unique_all[0],
+            valid=True,
+            candidates=unique_all,
+            warning=warning,
+        )
+    if len(unique_all) > 1:
+        return NormalizedUTR(
+            raw=raw_str,
+            normalized=None,
+            valid=False,
+            ambiguous=True,
+            candidates=unique_all,
+            warning=f"Ambiguous UTR: multiple 12-digit candidates found ({', '.join(unique_all)}).",
+            error=f"Ambiguous UTR: multiple 12-digit candidates ({', '.join(unique_all)}).",
+        )
+
+    # If the input is a narration/particulars string with no valid UTR (zero digits, excluded
+    # mobile/account/VPA numbers, or date-only), classify as Missing RRN rather than inventing a UTR.
+    has_excluded_digits = bool(_VPA_TOKEN_RE.search(trimmed)) or bool(
+        re.search(
+            r"\b(?:mob(?:ile)?|ph(?:one)?|tel|contact|whatsapp|a/?c(?:\s*no\.?)?|acct(?:\s*no\.?)?|account(?:\s*no\.?)?|card(?:\s*no\.?)?)\b|\+91",
+            trimmed,
+            re.IGNORECASE,
+        )
+    )
+    if _DATE_ONLY_RE.match(trimmed) or (
+        _NARRATION_MARKER_RE.search(trimmed)
+        and (has_excluded_digits or not any(ch.isdigit() for ch in trimmed))
+    ):
+        return NormalizedUTR(
+            raw=raw_str,
+            normalized=None,
+            valid=False,
+            error="No valid 12-digit UTR/RRN found in transaction narration.",
+        )
+
+    # Standalone compact identifier (e.g. "UTR001", "HDFC20260002", "utr-match-01", "CASE_A_EXACT")
+    normalized = _UTR_SEPARATORS_RE.sub("", trimmed) if strip_separators else _WHITESPACE_RE.sub("", trimmed)
     if not case_sensitive:
         normalized = normalized.upper()
 
@@ -197,6 +324,20 @@ def normalize_utr(
         normalized=normalized,
         valid=True,
         warning=warning,
+    )
+
+
+def normalize_utr(
+    value: Any,
+    *,
+    strip_separators: bool = True,
+    case_sensitive: bool = False,
+) -> NormalizedUTR:
+    """Normalize or extract a UTR identifier while preserving leading zeros and full length."""
+    return extract_universal_utr(
+        value,
+        strip_separators=strip_separators,
+        case_sensitive=case_sensitive,
     )
 
 
@@ -382,9 +523,40 @@ def detect_column_by_aliases(headers: list[str], aliases: tuple[str, ...]) -> st
     return None
 
 
-def detect_utr_column(headers: list[str]) -> str | None:
-    """Detect the most likely UTR column name from a header list."""
-    return detect_column_by_aliases(headers, UTR_COLUMN_ALIASES)
+def detect_utr_column(
+    headers: list[str],
+    rows: list[dict[str, Any]] | None = None,
+) -> str | None:
+    """Detect the most likely UTR column name from headers, or from narration content if needed."""
+    by_alias = detect_column_by_aliases(headers, UTR_COLUMN_ALIASES)
+    if by_alias is not None:
+        return by_alias
+    if not rows:
+        return None
+
+    # Fallback: scan text/particulars columns for embedded 12-digit UTR/RRN tokens
+    amount_col = detect_amount_column(headers)
+    date_col = detect_date_column(headers)
+    desc_col = detect_description_column(headers)
+    ordered_candidates = ([desc_col] if desc_col in headers else []) + [
+        h for h in headers if h not in {amount_col, date_col, desc_col}
+    ]
+    sample = rows[:50]
+    best_col: str | None = None
+    best_hits = 0
+    for col in ordered_candidates:
+        hits = 0
+        for row in sample:
+            val = row.get(col)
+            if val is None:
+                continue
+            res = extract_universal_utr(val)
+            if res.valid and res.normalized and len(res.normalized) == 12 and res.normalized.isdigit():
+                hits += 1
+        if hits > best_hits:
+            best_hits = hits
+            best_col = col
+    return best_col if best_hits > 0 else None
 
 
 def detect_amount_column(headers: list[str]) -> str | None:

@@ -175,6 +175,8 @@ def normalize_source_rows(
             if description_column
             else None
         )
+        if not desc_val and utr_res.raw and utr_res.normalized and utr_res.raw.strip() != utr_res.normalized:
+            desc_val = utr_res.raw.strip()
 
         # Retain original row excluding internal underscore keys
         original_clean = {k: v for k, v in row.items() if not k.startswith("_")}
@@ -474,9 +476,9 @@ def reconcile_normalized_rows(
             )
         )
 
-    # Retain valid-amount/valid-date rows with empty/missing RRN without merging or matching
+    # Retain valid-amount/valid-date rows with missing/unextracted/ambiguous RRN without merging or matching
     for invalid_row in pdf_invalid + excel_invalid:
-        if invalid_row.raw_utr.strip():
+        if invalid_row.normalized_utr:
             continue
         if invalid_row.amount is None or not (invalid_row.date and invalid_row.date.strip()):
             continue
@@ -485,6 +487,11 @@ def reconcile_normalized_rows(
         is_pdf = invalid_row.source == "pdf"
         page_label = f"page {invalid_row.page_number}" if invalid_row.page_number else "unknown page"
         src_label = invalid_row.source_filename or ("Bank PDF" if is_pdf else "Excel")
+        extra_reason = ""
+        if invalid_row.warnings:
+            extra_reason = f" ({'; '.join(invalid_row.warnings)})"
+        elif invalid_row.errors and invalid_row.raw_utr.strip():
+            extra_reason = f" ({'; '.join(invalid_row.errors)})"
         results.append(
             ReconciledTransactionGroup(
                 utr_number="",
@@ -501,7 +508,7 @@ def reconcile_normalized_rows(
                 is_partial_payment=False,
                 needs_manual_review=True,
                 notes=[
-                    f"Missing RRN in {src_label} ({page_label}): retained with valid date and amount without matching."
+                    f"Missing RRN in {src_label} ({page_label}): retained with valid date and amount without matching.{extra_reason}"
                 ],
                 excel_transactions=[] if is_pdf else [invalid_row],
                 pdf_transactions=[invalid_row] if is_pdf else [],
