@@ -25,6 +25,7 @@ import {
   deleteUploadedFile,
   extractExcelFile,
   extractPdfFile,
+  fetchCapabilities,
   fetchReconciliationSession,
   runReconciliation,
   uploadSourceFile,
@@ -47,6 +48,8 @@ export function NewReconciliationPage() {
   const { preferences } = usePreferences();
   const { notify } = useToast();
   const { capabilities } = useSystemStatus();
+  const capabilitiesRef = useRef(capabilities);
+  capabilitiesRef.current = capabilities;
 
   const [activeStep, setActiveStep] = useState<number>(1);
   const [sessionId, setSessionId] = useState<string | null>(routeSessionId ?? null);
@@ -159,7 +162,19 @@ export function NewReconciliationPage() {
         const isVercelProd =
           typeof window !== 'undefined' &&
           window.location.hostname.endsWith('.vercel.app');
-        const blobEnabled = Boolean(capabilities?.blob_uploads_enabled);
+        let activeCaps = capabilitiesRef.current;
+        if (isVercelProd && (!activeCaps || (!activeCaps.blob_uploads_enabled && file.size > 4.5 * 1024 * 1024))) {
+          try {
+            const capRes = await fetchCapabilities();
+            if (capRes.data) {
+              activeCaps = capRes.data;
+              capabilitiesRef.current = capRes.data;
+            }
+          } catch {
+            // Fall through to current state / error handling below
+          }
+        }
+        const blobEnabled = Boolean(activeCaps?.blob_uploads_enabled);
         if (isVercelProd && !blobEnabled && file.size > 4.5 * 1024 * 1024) {
           throw new Error(
             'Files larger than 4.5 MB on Vercel require Vercel Blob direct uploads (BLOB_READ_WRITE_TOKEN).'

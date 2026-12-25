@@ -52,7 +52,7 @@ export async function uploadSourceFile(
   if (options?.useBlobUpload) {
     const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, '_');
     const blob = await uploadToVercelBlob(`utr-uploads/${safeName}`, file, {
-      access: 'public',
+      access: 'private',
       handleUploadUrl: `${API_BASE_URL}/uploads/blob-token`,
       multipart: file.size > 5 * 1024 * 1024,
       abortSignal: options?.signal,
