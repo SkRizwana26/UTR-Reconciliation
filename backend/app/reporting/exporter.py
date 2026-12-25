@@ -30,7 +30,41 @@ SUBTITLE_FONT = Font(color="475569", italic=True, size=9)
 RED_FILL = PatternFill(start_color="FEE2E2", end_color="FEE2E2", fill_type="solid")
 RED_FONT = Font(color="991B1B", bold=True)
 AMBER_FILL = PatternFill(start_color="FEF3C7", end_color="FEF3C7", fill_type="solid")
+AMBER_FONT = Font(color="92400E", bold=True)
 GREEN_FILL = PatternFill(start_color="DCFCE7", end_color="DCFCE7", fill_type="solid")
+GREEN_FONT = Font(color="166534", bold=True)
+
+
+def _status_style(status_value: str) -> tuple[PatternFill, Font] | None:
+    """Return (fill, font) for Column A status cells only."""
+    norm = " ".join(str(status_value or "").upper().replace("_", " ").split())
+    if norm in {"MISMATCHED", "AMOUNT MISMATCH"}:
+        return RED_FILL, RED_FONT
+    if (
+        norm in {
+            "ONLY IN FILE A",
+            "ONLY IN FILE B",
+            "MISSING IN EXCEL",
+            "MISSING IN PDF",
+            "MISSING RRN",
+        }
+        or norm.startswith("MISSING")
+        or norm.startswith("ONLY IN FILE")
+    ):
+        return AMBER_FILL, AMBER_FONT
+    if norm == "MATCHED":
+        return GREEN_FILL, GREEN_FONT
+    return None
+
+
+def _apply_status_style_col_a(ws, row_idx: int, status_value: str) -> None:
+    """Apply status background and text color exclusively to Column A."""
+    style = _status_style(status_value)
+    if style is not None:
+        fill, font = style
+        cell = ws.cell(row=row_idx, column=1)
+        cell.fill = fill
+        cell.font = font
 
 
 @dataclass
@@ -353,31 +387,33 @@ def _build_xlsx(
     for label, val in summary_rows:
         ws_sum.append([label, val])
     _finalize_sheet(ws_sum, header_row=3, currency_cols=())
-    # Format financial rows in Summary column B
+    # Format financial rows in Summary column B (no status fill on columns B+)
     for r_idx in range(24, 30):
         cell = ws_sum.cell(row=r_idx, column=2)
         if isinstance(cell.value, (int, float)):
             cell.number_format = CURRENCY_FMT
             cell.alignment = Alignment(horizontal="right")
-    ws_sum.cell(row=28, column=2).fill = GREEN_FILL if s.net_variance == 0 else RED_FILL
 
     # Sheet 2: Matched
     ws_match = wb.create_sheet("Matched")
-    ws_match.append(["UTR Number", "Excel Amount", "PDF Amount", "Difference (PDF - Excel)", "Notes"])
+    ws_match.append(["Status", "UTR Number", "Excel Amount", "PDF Amount", "Difference (PDF - Excel)", "Notes"])
     for g in result.transactions:
         if g.status == "MATCHED":
             ws_match.append([
+                g.status,
                 g.utr_number,
                 _to_excel_num(g.excel_amount),
                 _to_excel_num(g.pdf_amount),
                 _to_excel_num(g.difference),
                 " | ".join(g.notes),
             ])
-    _finalize_sheet(ws_match, header_row=1, currency_cols=(2, 3, 4))
+            _apply_status_style_col_a(ws_match, ws_match.max_row, g.status)
+    _finalize_sheet(ws_match, header_row=1, currency_cols=(3, 4, 5))
 
     # Sheet 3: Mismatches
     ws_mis = wb.create_sheet("Mismatches")
     ws_mis.append([
+        "Status",
         "UTR Number",
         "Excel Amount",
         "PDF Amount",
@@ -388,6 +424,7 @@ def _build_xlsx(
     for g in result.transactions:
         if g.status == "AMOUNT_MISMATCH":
             ws_mis.append([
+                g.status,
                 g.utr_number,
                 _to_excel_num(g.excel_amount),
                 _to_excel_num(g.pdf_amount),
@@ -395,40 +432,43 @@ def _build_xlsx(
                 _to_excel_num(g.absolute_difference),
                 " | ".join(g.notes),
             ])
-    _finalize_sheet(ws_mis, header_row=1, currency_cols=(2, 3, 4, 5))
+            _apply_status_style_col_a(ws_mis, ws_mis.max_row, g.status)
+    _finalize_sheet(ws_mis, header_row=1, currency_cols=(3, 4, 5, 6))
     if ws_mis.max_row >= 2:
         ws_mis.conditional_formatting.add(
-            f"D2:D{ws_mis.max_row}",
-            CellIsRule(operator="notEqual", formula=["0"], fill=RED_FILL, font=RED_FONT),
+            f"A2:A{ws_mis.max_row}",
+            CellIsRule(operator="notEqual", formula=['""'], fill=RED_FILL, font=RED_FONT),
         )
 
     # Sheet 4: Missing
     ws_miss = wb.create_sheet("Missing")
-    ws_miss.append(["UTR Number", "Source File", "Amount", "Missing Status", "Notes"])
+    ws_miss.append(["Status", "UTR Number", "Source File", "Amount", "Notes"])
     for g in result.transactions:
         if g.status == "MISSING_IN_EXCEL":
             src = ", ".join(sorted({r.source_filename for r in g.pdf_transactions if r.source_filename}))
             ws_miss.append([
+                "MISSING_IN_EXCEL",
                 g.utr_number,
                 src or pdf_filename or "Bank PDF",
                 _to_excel_num(g.pdf_amount),
-                "MISSING_IN_EXCEL",
                 " | ".join(g.notes),
             ])
+            _apply_status_style_col_a(ws_miss, ws_miss.max_row, "MISSING_IN_EXCEL")
         elif g.status == "MISSING_IN_PDF":
             src = ", ".join(sorted({r.source_filename for r in g.excel_transactions if r.source_filename}))
             ws_miss.append([
+                "MISSING_IN_PDF",
                 g.utr_number,
                 src or excel_filename or "Excel Ledger",
                 _to_excel_num(g.excel_amount),
-                "MISSING_IN_PDF",
                 " | ".join(g.notes),
             ])
-    _finalize_sheet(ws_miss, header_row=1, currency_cols=(3,))
+            _apply_status_style_col_a(ws_miss, ws_miss.max_row, "MISSING_IN_PDF")
+    _finalize_sheet(ws_miss, header_row=1, currency_cols=(4,))
     if ws_miss.max_row >= 2:
         ws_miss.conditional_formatting.add(
-            f"D2:D{ws_miss.max_row}",
-            CellIsRule(operator="notEqual", formula=['""'], fill=AMBER_FILL),
+            f"A2:A{ws_miss.max_row}",
+            CellIsRule(operator="notEqual", formula=['""'], fill=AMBER_FILL, font=AMBER_FONT),
         )
 
     # Sheet 5: Duplicates
@@ -474,13 +514,13 @@ def _build_xlsx(
     # Sheet 6: Partial Payments
     ws_part = wb.create_sheet("Partial Payments")
     ws_part.append([
+        "Status",
         "UTR Number",
         "Excel Payments",
         "PDF Payments",
         "Aggregated Excel Amount",
         "Aggregated PDF Amount",
         "Difference (PDF - Excel)",
-        "Status",
     ])
     for g in result.transactions:
         if g.is_partial_payment or g.is_aggregated:
@@ -492,15 +532,16 @@ def _build_xlsx(
                 for r in g.pdf_transactions
             )
             ws_part.append([
+                g.status,
                 g.utr_number,
                 ex_detail or "None",
                 pd_detail or "None",
                 _to_excel_num(g.excel_amount),
                 _to_excel_num(g.pdf_amount),
                 _to_excel_num(g.difference),
-                g.status,
             ])
-    _finalize_sheet(ws_part, header_row=1, currency_cols=(4, 5, 6))
+            _apply_status_style_col_a(ws_part, ws_part.max_row, g.status)
+    _finalize_sheet(ws_part, header_row=1, currency_cols=(5, 6, 7))
 
     buf = io.BytesIO()
     wb.save(buf)

@@ -151,6 +151,34 @@ def test_six_sheet_xlsx_and_multipage_pdf_reports_and_auth_check():
     assert wb["Matched"].freeze_panes == "A2"
     assert wb["Mismatches"].auto_filter.ref is not None
     assert len(wb["Mismatches"].conditional_formatting) >= 1
+
+    # Verify ONLY Column A has status-based fill colors; Columns B+ have NO fill.
+    def _assert_col_a_only_fill(ws, expected_col_a_rgb: str | None = None):
+        if ws.max_row < 2:
+            return
+        for r_idx in range(2, ws.max_row + 1):
+            col_a = ws.cell(row=r_idx, column=1)
+            assert col_a.fill.fill_type == "solid"
+            if expected_col_a_rgb:
+                assert col_a.fill.start_color.rgb.endswith(expected_col_a_rgb)
+            for c_idx in range(2, ws.max_column + 1):
+                cell = ws.cell(row=r_idx, column=c_idx)
+                assert cell.fill.fill_type in (None, "none"), (
+                    f"{ws.title}!{cell.coordinate} unexpectedly has fill {cell.fill.fill_type}"
+                )
+        for cf in ws.conditional_formatting:
+            sqref = str(cf.sqref)
+            assert sqref.startswith("A"), f"{ws.title} conditional formatting targets {sqref}, expected Column A only"
+
+    _assert_col_a_only_fill(wb["Matched"], "DCFCE7")
+    _assert_col_a_only_fill(wb["Mismatches"], "FEE2E2")
+    _assert_col_a_only_fill(wb["Missing"], "FEF3C7")
+    _assert_col_a_only_fill(wb["Partial Payments"])
+
+    # Verify Summary sheet has no status fill on column B
+    for r_idx in range(4, wb["Summary"].max_row + 1):
+        assert wb["Summary"].cell(row=r_idx, column=2).fill.fill_type in (None, "none")
+
     wb.close()
 
     pdf_rep = generate_reconciliation_report(

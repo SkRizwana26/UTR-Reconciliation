@@ -200,3 +200,50 @@ def test_ephemeral_temp_file_cleans_up():
         saved_path = path
         assert path.exists()
     assert saved_path is not None and not saved_path.exists()
+
+
+def test_50mb_upload_limit_boundaries():
+    settings = Settings()
+    assert settings.max_upload_size_mb == 50
+    limit_bytes = 50 * 1024 * 1024
+
+    # Below 50 MB: accepted
+    validate_file_size(limit_bytes - 1, settings)
+    # Exactly 50 MB: accepted
+    validate_file_size(limit_bytes, settings)
+    # Above 50 MB: rejected with clear message
+    try:
+        validate_file_size(limit_bytes + 1, settings)
+        raise AssertionError("Expected PayloadTooLargeError")
+    except PayloadTooLargeError as exc:
+        assert "50 MB" in str(exc)
+
+
+def test_read_upload_bounded_enforces_50mb():
+    import asyncio
+    from app.services.system_service import read_upload_bounded
+
+    class _FakeUpload:
+        def __init__(self, total_bytes: int):
+            self.remaining = total_bytes
+
+        async def read(self, size: int) -> bytes:
+            if self.remaining <= 0:
+                return b""
+            n = min(size, self.remaining)
+            self.remaining -= n
+            return b"a" * n
+
+    settings = Settings()
+    limit_bytes = 50 * 1024 * 1024
+
+    # Exactly 50 MB succeeds
+    data = asyncio.run(read_upload_bounded(_FakeUpload(limit_bytes), settings))
+    assert len(data) == limit_bytes
+
+    # 50 MB + 1 byte fails with PayloadTooLargeError mentioning 50 MB
+    try:
+        asyncio.run(read_upload_bounded(_FakeUpload(limit_bytes + 1), settings))
+        raise AssertionError("Expected PayloadTooLargeError")
+    except PayloadTooLargeError as exc:
+        assert "50 MB" in str(exc)

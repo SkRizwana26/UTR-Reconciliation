@@ -23,10 +23,10 @@ TRACKED_PACKAGES: tuple[str, ...] = (
 
 
 async def read_upload_bounded(upload: UploadFile, settings: Settings) -> bytes:
-    """Read an uploaded file stream without exceeding MAX_UPLOAD_SIZE_MB + 1 byte."""
+    """Stream an uploaded file in 1 MiB chunks without exceeding MAX_UPLOAD_SIZE_MB."""
     max_bytes = settings.max_upload_size_bytes
     chunk_size = 1024 * 1024  # 1 MiB
-    chunks: list[bytes] = []
+    buffer = bytearray()
     total = 0
 
     while True:
@@ -38,13 +38,14 @@ async def read_upload_bounded(upload: UploadFile, settings: Settings) -> bytes:
             raise PayloadTooLargeError(
                 f"File exceeds the maximum allowed upload size of {settings.max_upload_size_mb} MB.",
                 details={
+                    "size_bytes": total,
                     "max_upload_size_bytes": max_bytes,
                     "max_upload_size_mb": settings.max_upload_size_mb,
                 },
             )
-        chunks.append(chunk)
+        buffer.extend(chunk)
 
-    return b"".join(chunks)
+    return bytes(buffer)
 
 
 def inspect_python_dependencies() -> list[DependencyStatus]:

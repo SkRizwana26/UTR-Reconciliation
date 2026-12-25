@@ -214,7 +214,7 @@ export function SettingsPage() {
             <div className="flex items-center justify-between border-b border-slate-100 pb-2">
               <span className="text-slate-600">Max Upload Size</span>
               <span className="tabular-nums font-medium text-navy-900">
-                {capabilities?.max_upload_size_mb ?? 25} MB
+                {capabilities?.max_upload_size_mb ?? 50} MB
               </span>
             </div>
             <div className="flex items-center justify-between">

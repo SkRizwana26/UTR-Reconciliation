@@ -51,7 +51,7 @@ class Settings(BaseSettings):
 
     # Security & upload limits
     max_upload_size_mb: int = Field(
-        default=4 if os.getenv("VERCEL") == "1" else 25,
+        default=50,
         ge=1,
         le=200,
     )

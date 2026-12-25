@@ -12,7 +12,7 @@ vi.mock('@/services/reconciliationApi', () => ({
       version: '0.1.0',
       environment: 'test',
       persistent_storage_enabled: false,
-      max_upload_size_mb: 25,
+      max_upload_size_mb: 50,
       tesseract_ocr: { name: 'tesseract', available: false, version: null, note: null },
       dependencies: [],
     },
@@ -25,7 +25,7 @@ vi.mock('@/services/reconciliationApi', () => ({
     data: {
       allowed_excel_extensions: ['.xlsx', '.xls', '.csv'],
       allowed_pdf_extensions: ['.pdf'],
-      max_upload_size_mb: 25,
+      max_upload_size_mb: 50,
       retention_minutes: 30,
       persistent_storage_enabled: false,
       modules: [],

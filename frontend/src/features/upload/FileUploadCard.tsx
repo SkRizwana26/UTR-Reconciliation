@@ -133,7 +133,7 @@ export function FileUploadCard({
         <h3 className="text-sm font-semibold text-navy-900">{title}</h3>
         <p className="mt-1 max-w-sm text-xs text-slate-600">{description}</p>
         <p className="mt-2 text-[11px] font-medium text-slate-500">
-          Accepted: {acceptedExtensions.join(', ')} · Max {maxSizeMb} MB
+          Accepted: {acceptedExtensions.join(', ')} · Max {maxSizeMb} MB per file
         </p>
 
         <input

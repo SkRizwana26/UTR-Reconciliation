@@ -99,7 +99,7 @@ export function FileDropzone({
         <h3 className="text-sm font-semibold text-navy-900">{title}</h3>
         <p className="mt-1 max-w-md text-xs text-slate-600">{description}</p>
         <p className="mt-2 text-[11px] font-medium text-slate-500">
-          Accepted formats: {acceptedExtensions.join(', ')} · Max {MAX_UPLOAD_SIZE_MB} MB
+          Accepted formats: {acceptedExtensions.join(', ')} · Max {MAX_UPLOAD_SIZE_MB} MB per file
         </p>
 
         <input

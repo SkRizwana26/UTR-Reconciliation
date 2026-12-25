@@ -237,7 +237,7 @@ export function DashboardPage() {
             <div className="flex items-center justify-between border-b border-slate-100 pb-2">
               <span className="text-slate-600">Upload Limit</span>
               <span className="tabular-nums font-medium text-navy-900">
-                {capabilities ? `${capabilities.max_upload_size_mb} MB` : '25 MB'}
+                {capabilities ? `${capabilities.max_upload_size_mb} MB` : '50 MB'}
               </span>
             </div>
             <div className="flex items-center justify-between border-b border-slate-100 pb-2">
