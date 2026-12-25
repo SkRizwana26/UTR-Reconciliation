@@ -1,4 +1,5 @@
-import { apiClient } from './apiClient';
+import { upload as uploadToVercelBlob } from '@vercel/blob/client';
+import { API_BASE_URL, apiClient } from './apiClient';
 import type {
   ApiResponse,
   CapabilitiesData,
@@ -43,10 +44,43 @@ export async function uploadSourceFile(
   options?: {
     sessionId?: string | null;
     expectedCategory?: FileCategory;
+    useBlobUpload?: boolean;
     onProgress?: (percent: number) => void;
     signal?: AbortSignal;
   }
 ): Promise<ApiResponse<UploadResponse>> {
+  if (options?.useBlobUpload) {
+    const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, '_');
+    const blob = await uploadToVercelBlob(`utr-uploads/${safeName}`, file, {
+      access: 'public',
+      handleUploadUrl: `${API_BASE_URL}/uploads/blob-token`,
+      multipart: file.size > 5 * 1024 * 1024,
+      abortSignal: options?.signal,
+      onUploadProgress: (evt) => {
+        if (options?.onProgress) {
+          options.onProgress(Math.min(95, Math.round(evt.percentage)));
+        }
+      },
+    });
+
+    const { data } = await apiClient.post<ApiResponse<UploadResponse>>(
+      '/uploads/blob-complete',
+      {
+        blob_url: blob.url,
+        filename: file.name,
+        content_type: file.type || blob.contentType || null,
+        session_id: options?.sessionId || null,
+        expected_category: options?.expectedCategory || null,
+      },
+      {
+        signal: options?.signal,
+        timeout: 180000,
+      }
+    );
+    options?.onProgress?.(100);
+    return data;
+  }
+
   const formData = new FormData();
   formData.append('file', file);
   if (options?.sessionId) {

@@ -68,6 +68,9 @@ class Settings(BaseSettings):
     database_url: str = Field(default="")
     force_neon_ephemeral: bool = Field(default=False)
 
+    # Vercel Blob direct uploads (server-only token; never exposed to frontend)
+    blob_read_write_token: str = Field(default="")
+
     # OCR settings (external Tesseract binary)
     tesseract_cmd: str = Field(default="")
     ocr_language: str = Field(default="eng")
@@ -130,6 +133,12 @@ class Settings(BaseSettings):
     @property
     def max_upload_size_bytes(self) -> int:
         return self.max_upload_size_mb * 1024 * 1024
+
+    @property
+    def blob_uploads_enabled(self) -> bool:
+        token = (self.blob_read_write_token or "").strip()
+        parts = token.split("_")
+        return token.startswith("vercel_blob_rw_") and len(parts) > 3 and bool(parts[3])
 
     @property
     def resolved_temp_dir(self) -> Path:

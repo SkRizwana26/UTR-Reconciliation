@@ -51,6 +51,7 @@ export interface CapabilitiesData {
   max_upload_size_mb: number;
   retention_minutes: number;
   persistent_storage_enabled: boolean;
+  blob_uploads_enabled?: boolean;
   modules: ModuleReadiness[];
 }
 

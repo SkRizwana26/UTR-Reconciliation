@@ -75,4 +75,5 @@ class CapabilitiesData(BaseModel):
     max_upload_size_mb: int
     retention_minutes: int
     persistent_storage_enabled: bool
+    blob_uploads_enabled: bool = False
     modules: list[ModuleReadiness]

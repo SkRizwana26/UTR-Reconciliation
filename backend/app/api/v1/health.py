@@ -79,6 +79,7 @@ async def system_capabilities(
             max_upload_size_mb=settings.max_upload_size_mb,
             retention_minutes=settings.retention_minutes,
             persistent_storage_enabled=settings.enable_persistent_storage,
+            blob_uploads_enabled=settings.blob_uploads_enabled,
             modules=modules,
         ),
     )

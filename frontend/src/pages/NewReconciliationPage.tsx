@@ -156,9 +156,20 @@ export function NewReconciliationPage() {
       });
 
       try {
+        const isVercelProd =
+          typeof window !== 'undefined' &&
+          window.location.hostname.endsWith('.vercel.app');
+        const blobEnabled = Boolean(capabilities?.blob_uploads_enabled);
+        if (isVercelProd && !blobEnabled && file.size > 4.5 * 1024 * 1024) {
+          throw new Error(
+            'Files larger than 4.5 MB on Vercel require Vercel Blob direct uploads (BLOB_READ_WRITE_TOKEN).'
+          );
+        }
+
         const res = await uploadSourceFile(file, {
           sessionId: sessionIdRef.current,
           expectedCategory: category,
+          useBlobUpload: blobEnabled,
           onProgress: (progress) => {
             setter((prev) =>
               prev.map((item) => (matchesTarget(item) ? { ...item, progress } : item))
